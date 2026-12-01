@@ -289,6 +289,60 @@ def _capacity_day(metrics, period, category="", **_):
     return _result(f"{day:%A, %B} {day.day}", CAPACITY_COLUMNS, _capacity_rows(_capacity_visits(metrics, day, day)), note=note, kicker="Capacity")
 
 
+REVENUE_DAY_COLUMNS = [
+    col("open", "", "link"),
+    col("time", "Time"),
+    col("client", "Client"),
+    col("title", "Visit"),
+    col("status", "Status"),
+    col("division", "Division"),
+    col("team_leader", "Team leader"),
+    col("amount", "Value before tax", "currency"),
+]
+
+
+def _revenue_day(metrics, period, category="", **_):
+    """One day of Revenue by day: its visits and their value. Past days count completed visits only."""
+    from datetime import date as _date
+
+    from insights.daily_revenue import revenue_limit
+
+    try:
+        day = _date.fromisoformat(category)
+    except ValueError:
+        return _result("Day not found", [], [], note="Pick a day in Revenue by day.")
+    today = timezone.localdate()
+    qs = Visit.objects.filter(integration=metrics.integration, is_cancelled=False, start_at__gte=aware(day), start_at__lt=aware(day + timedelta(days=1))).exclude(
+        client__is_internal=True
+    )
+    if metrics.division:
+        qs = qs.filter(division=metrics.division)
+    rows = []
+    for v in qs.select_related("client", "team_leader", "job__recurring_plan").order_by("start_at", "id"):
+        start, end = timezone.localtime(v.start_at), timezone.localtime(v.end_at) if v.end_at else None
+        rows.append(
+            {
+                "id": v.id,
+                "time": _clock(start) + (f" – {_clock(end)}" if end else ""),
+                "client": _client_name(v.client),
+                "title": v.title,
+                "status": "Completed" if v.is_complete else ("Not completed" if day < today else "Scheduled"),
+                "division": DIVISIONS.get(v.division, v.division or "—"),
+                "team_leader": v.team_leader.full_name if v.team_leader else "",
+                "amount": _visit_value(v),
+                "open": _web_link(v.job.jobber_web_uri if v.job_id else "", v.client.jobber_web_uri if v.client_id else ""),
+                "open_label": "Open in Jobber ↗",
+            }
+        )
+    if day < today:
+        note = "Day already over: only completed visits count. Visits not marked completed in Jobber are listed but not added."
+    else:
+        note = "Every visit not cancelled counts. A visit with no price in Jobber counts as $0: add its price in Jobber."
+    if day.weekday() < 5 and not metrics.division:
+        note += f" Limit: ${revenue_limit():,.0f} per weekday."
+    return _result(f"{day:%A, %B} {day.day}", REVENUE_DAY_COLUMNS, rows, note=note, kicker="Revenue by day")
+
+
 HOURS_FIX_COLUMNS = [
     col("open", "", "link"),
     col("client", "Client"),
@@ -978,6 +1032,7 @@ HANDLERS = {
     "bookings_won": _bookings_won,
     "capacity_day": _capacity_day,
     "capacity_review": _capacity_review,
+    "revenue_day": _revenue_day,
     "first_visits_to_confirm": _first_visits_to_confirm,
     "needs_recurring_quote": _needs_recurring_quote,
     "complaints_resolved": _complaints_resolved,

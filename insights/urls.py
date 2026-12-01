@@ -10,6 +10,7 @@ urlpatterns = [
     path("manager/", protect(mv.manager)),
     path("manager/history/", protect(mv.manager_history)),
     path("manager/capacity-check/", protect(mv.capacity_check, staff=True)),
+    path("manager/revenue-limit/", protect(mv.revenue_limit_view, staff=True)),
     path("alerts/", protect(m.alerts)),
     path("alerts/<int:pk>/", protect(m.alert_detail, staff=True)),
     path("rules/", protect(m.rules, staff=True)),

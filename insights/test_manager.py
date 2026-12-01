@@ -567,3 +567,106 @@ class AbsenceTests(MasterDashboardDataMixin, TestCase):
         self.assertEqual(len(rows), 4)
         self.assertEqual({r["how"] for r in rows}, {"New Absence form", "Time-off request"})
         self.assertEqual(metrics.data_starts()["absences"], date(2026, 10, 5))
+
+
+class RevenueByDayTests(TestCase):
+    """Peter, Dec 2 2026: revenue per weekday this week and the next 3, red under the limit ($2,500)."""
+
+    def setUp(self):
+        from integrations.models import Integration
+
+        for target in ("django.utils.timezone.localdate", "insights.periods.today"):
+            patcher = mock.patch(target, return_value=TODAY)  # Tuesday Oct 13, 2026: this week is Sun Oct 11 – Sat Oct 17
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.integration = Integration.objects.create(status=Integration.STATUS_ACTIVE, account_name="Rev")
+        self.client_a = Client.objects.create(integration=self.integration, external_id="ra", name="Ann")
+        self.n = 0
+
+    def visit(self, day, price, **kw):
+        self.n += 1
+        kw.setdefault("client", self.client_a)
+        return Visit.objects.create(integration=self.integration, external_id=f"rv{self.n}", start_at=at(day), price_per_visit=price, division=kw.pop("division", "residential"), **kw)
+
+    def test_days_weeks_and_limit(self):
+        from insights.daily_revenue import DEFAULT_LIMIT, daily_revenue
+        from insights.models import PRICING_INVOICE, RecurringPlan
+
+        mon, tue, wed, thu = date(2026, 10, 12), TODAY, date(2026, 10, 14), date(2026, 10, 15)
+        self.visit(mon, D(2000), is_complete=True)
+        self.visit(mon, D(900))  # past and never marked completed: shown apart, not counted
+        self.visit(mon, None)  # never completed and no price: doesn't count, so no "no price" warning either
+        self.visit(tue, D(1000), is_complete=True)
+        self.visit(tue, D(1600))  # today: everything scheduled counts
+        self.visit(wed, D(3000))
+        self.visit(wed, D(500), is_cancelled=True)
+        self.visit(wed, None)  # no price in Jobber
+        staff = Client.objects.create(integration=self.integration, external_id="rs", name="Office", is_internal=True)
+        self.visit(wed, D(9000), client=staff)
+        job = Job.objects.create(integration=self.integration, external_id="rj", client=self.client_a, title="Globe", is_recurring=True)
+        RecurringPlan.objects.create(integration=self.integration, job=job, client=self.client_a, name="Globe", pricing_source=PRICING_INVOICE, monthly_value=D(4000), visits_per_month=D(4))
+        self.visit(thu, D(4880), job=job)  # priced from invoices: its share of the month, $1,000
+        self.visit(date(2026, 10, 11), D(300), is_complete=True)  # Sunday: counted in the week, never red
+        self.visit(date(2026, 11, 2), D(2600))  # 4th week's Monday
+        self.visit(date(2026, 11, 9), D(5000))  # past the 4 weeks
+
+        result = daily_revenue(Metrics(self.integration))
+        self.assertEqual((result["limit"], DEFAULT_LIMIT), (D(2500), D(2500)))
+        self.assertEqual([w["start"] for w in result["weeks"]], [date(2026, 10, 11), date(2026, 10, 18), date(2026, 10, 25), date(2026, 11, 1)])
+        days = {d["date"]: d for w in result["weeks"] for d in w["days"]}
+        self.assertEqual(len(days), 28)
+        self.assertEqual((days[mon]["state"], days[mon]["amount"], days[mon]["not_completed"], days[mon]["under_limit"]), ("done", D(2000), D(900), True))
+        self.assertEqual(days[mon]["unpriced"], 0)
+        self.assertEqual((days[tue]["state"], days[tue]["amount"], days[tue]["completed"], days[tue]["under_limit"]), ("today", D(2600), D(1000), False))
+        self.assertEqual((days[wed]["state"], days[wed]["amount"], days[wed]["unpriced"], days[wed]["visits"]), ("expected", D(3000), 1, 2))
+        self.assertEqual((days[thu]["amount"], days[thu]["short_by"]), (D(1000), D(1500)))
+        sunday = days[date(2026, 10, 11)]
+        self.assertEqual((sunday["weekend"], sunday["amount"], sunday["under_limit"]), (True, D(300), False))
+        self.assertTrue(days[date(2026, 10, 16)]["under_limit"])  # a weekday with nothing booked
+        self.assertFalse(days[date(2026, 10, 17)]["under_limit"])  # Saturday
+        week = result["weeks"][0]
+        self.assertEqual((week["total"], week["weekend"], week["goal"], week["days_under"], week["unpriced"]), (D(8900), D(300), D(12500), 3, 1))
+        self.assertEqual(result["weeks"][3]["total"], D(2600))
+        self.assertEqual(result["days_under"], 2 + 5 + 5 + 4)  # from today on: Thu, Fri, then every weekday but Nov 2
+
+        # With a division picked: that division's amounts, nothing red (the limit is company-wide).
+        self.visit(wed, D(700), division="commercial")
+        commercial = daily_revenue(Metrics(self.integration, division="commercial"))
+        cdays = {d["date"]: d for w in commercial["weeks"] for d in w["days"]}
+        self.assertEqual((cdays[wed]["amount"], commercial["days_under"], commercial["weeks"][0]["goal"]), (D(700), 0, None))
+        self.assertTrue(commercial["division_view"])
+
+        # The day's list: every visit not cancelled, with its value and status.
+        from insights.drill import drill
+
+        rows = drill(Metrics(self.integration), "revenue_day", periods.build("month", TODAY), category=str(mon))["rows"]
+        self.assertEqual(sorted(((r["status"], r["amount"]) for r in rows), key=lambda r: (r[0], r[1] or 0)), [("Completed", D(2000)), ("Not completed", None), ("Not completed", D(900))])
+        rows = drill(Metrics(self.integration), "revenue_day", periods.build("month", TODAY), category=str(thu))["rows"]
+        self.assertEqual([(r["status"], r["amount"]) for r in rows], [("Scheduled", D("1000.00"))])
+        self.assertEqual(drill(Metrics(self.integration), "revenue_day", periods.build("month", TODAY), category="nope")["title"], "Day not found")
+
+    def test_owner_and_admins_change_the_limit(self):
+        from accounts.models import UserAccess
+        from insights.daily_revenue import revenue_limit
+
+        cassidy = get_user_model().objects.create_user("cassidy", "c@x.ca", "pw")
+        UserAccess.objects.create(user=cassidy, pages=["master:manager"])
+        self.client.force_login(cassidy)
+        url = "/api/insights/manager/revenue-limit/"
+        self.assertEqual(self.client.put(url, '{"amount": 1}', content_type="application/json").status_code, 403)
+        page = self.client.get("/api/insights/manager/").json()
+        self.assertFalse(page["can_edit_revenue_limit"])
+        self.assertEqual(page["revenue_days"]["limit"], 2500)
+        self.assertEqual(self.client.get("/api/insights/drill/?metric=revenue_day&category=2026-10-13").status_code, 200)
+
+        peter = get_user_model().objects.create_user("peter", "p@x.ca", "pw", is_staff=True)
+        self.client.force_login(peter)
+        self.assertTrue(self.client.get("/api/insights/manager/").json()["can_edit_revenue_limit"])
+        for bad in ("abc", "-5", "", None, "99999999"):
+            response = self.client.put(url, {"amount": bad}, content_type="application/json")
+            self.assertEqual(response.status_code, 400, bad)
+        self.assertEqual(revenue_limit(), D(2500))
+        response = self.client.put(url, {"amount": "$3,000"}, content_type="application/json")
+        self.assertEqual(response.json()["limit"], 3000)
+        self.assertEqual(revenue_limit(), D(3000))
+        self.assertEqual(self.client.get(url).json()["limit"], 3000)

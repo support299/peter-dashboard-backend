@@ -12,14 +12,16 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from django.utils import timezone
-from django.views.decorators.http import require_GET
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_http_methods
 
 from analytics.hub_models import HubEmployee, HubLeaveRequest
 from insights import periods
 from insights.attention import REBOOK_DAYS, needs_recurring_quote, overdue_complaints, visits_to_rebook
+from insights.daily_revenue import daily_revenue, revenue_limit, set_revenue_limit
 from insights.capacity import capacity_days, forecast, week_totals
 from insights.targets import month_forecast
-from insights.views import _cards, _context, _no_integration, _period_payload, error, respond
+from insights.views import _body, _cards, _context, _no_integration, _period_payload, error, respond
 
 HUB_TIME_OFF = "https://hub.cleanonthego.com/admin/calendar"
 FORECAST_DAYS = 28  # the staffing view always looks four weeks ahead
@@ -130,6 +132,8 @@ def manager(request):
             "target": month_forecast(metrics),
             # Always the next 4 weeks from today, whatever period the business overview shows.
             "capacity": forecast(metrics.integration, timezone.localdate(), metrics.division),
+            "revenue_days": daily_revenue(metrics),
+            "can_edit_revenue_limit": bool(request.user.is_staff or request.user.is_superuser),
             "waiting_for_peter": WAITING,
         }
     )
@@ -185,3 +189,15 @@ def capacity_check(request):
         days = capacity_days(metrics.integration, start + timedelta(days=7 * i), start + timedelta(days=7 * i + 6), metrics.division)
         weeks.append({"start": start + timedelta(days=7 * i), "days": days, "totals": week_totals(days)})
     return respond({"weeks": weeks})
+
+
+@csrf_exempt
+@require_http_methods(["GET", "PUT"])
+def revenue_limit_view(request):
+    """The daily revenue limit (Peter, Dec 2 2026): weekdays under it show red. Owner and admins only."""
+    if request.method == "PUT":
+        try:
+            set_revenue_limit(_body(request).get("amount"), request.user)
+        except ValueError as exc:
+            return error(str(exc))
+    return respond({"limit": revenue_limit()})
