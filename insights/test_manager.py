@@ -44,6 +44,30 @@ class HoursTests(SimpleTestCase):
             "6.5h, or 7.5h with the basement": (None, "unclear"),
             "Code 1234, dog friendly": (None, "missing"),
             "": (None, "missing"),
+            # Peter, Dec 5: a line "Hours: 6" wins, and every other number is ignored.
+            "Hours: 6\n\U0001fae7 6h job - **Key Required**\n\U0001fae7 7h job - Including Basement (every 2nd visit)": (D(6), "ok"),
+            "**VIP CLIENT** (9am)\n\U0001fae7 5h Basic\n5.5h Detailed x1 a month\nHours: 5.5": (D("5.5"), "ok"),
+            "Commercial Job\nBi-weekly 6.5h\nMonthly 7.5h\n  - hours = 7,5": (D("7.5"), "ok"),
+            "\U0001fae7 Hours: 4.5\nCode 1234": (D("4.5"), "ok"),
+            "hrs: 3": (D(3), "ok"),
+            "Heures : 4": (D(4), "ok"),
+            "Hours: 6-7\n8h with the basement": (D(7), "range"),
+            "Hours: 6\nHours: 6": (D(6), "ok"),
+            "Hours: 6\nHours: 7": (None, "unclear"),  # two lines that disagree: still to fix
+            "Hours: 0\n4h job": (D(4), "ok"),  # a 0 isn't hours: the rest is read as before
+            "Office hours: 9-5\n4h job": (D(4), "ok"),  # not at the start of the line
+            "Arrive at 9. Hours: 6\n7h job": (D(7), "ok"),  # mid-line isn't the hours line: read as before
+            "**Hours**: 6\n7h job": (D(6), "ok"),  # bold, as the office writes "**VIP CLIENT**"
+            "1. Hours: 6\r\n7h job": (D(6), "ok"),
+            "Hours: 6\n- 7h with the basement": (D(6), "ok"),  # never reads into the next line
+            "Hours:\n6\n7h job": (D(7), "ok"),
+            "Hours 2 cleaners\n5h job": (D(5), "ok"),  # the ":" is needed
+            # A time of day isn't hours: the line is skipped.
+            "Hours: 9am-5pm\n4h job": (D(4), "ok"),
+            "Hours: 1-3pm\n4h job": (D(4), "ok"),
+            "Hours: 9:00-17:00\n4h job": (D(4), "ok"),
+            "Hours: 6h30\n7h job": (D(7), "ok"),
+            "Hours: 6 hrs (7 with the basement)": (D(6), "ok"),
         }
         for text, expected in cases.items():
             self.assertEqual(parse_hours(text), expected, text)
@@ -471,6 +495,8 @@ class ForecastTests(MasterDashboardDataMixin, TestCase):
         for n, (day, text) in enumerate([(monday, "bring vacuum"), (monday + timedelta(days=7), "3h kitchen, 2h bathroom")]):
             Visit.objects.create(integration=self.integration, external_id=f"jf{n}", client=self.alice, job=job, start_at=at(day, 13), instructions=text)
         Visit.objects.create(integration=self.integration, external_id="d3", client=self.alice, title="Range visit", start_at=at(monday, 15), instructions="8-10h job")
+        fixed = Job.objects.create(integration=self.integration, external_id="j-hours", client=self.alice, title="Fixed with Hours line")
+        Visit.objects.create(integration=self.integration, external_id="d4", client=self.alice, job=fixed, start_at=at(monday, 16), instructions="Hours: 5\n3h kitchen, 2h bathroom")
         with mock.patch("django.utils.timezone.localdate", return_value=monday):
             review = drill(metrics, "capacity_review", periods.build("month", monday))
             from insights.capacity import forecast
@@ -479,6 +505,7 @@ class ForecastTests(MasterDashboardDataMixin, TestCase):
         by_job = {r["job"]: r for r in review["rows"]}
         self.assertIn("", by_job)  # the visit with no job (and no title): "no hours here"
         self.assertNotIn("Range visit", by_job)  # a range is counted, not listed
+        self.assertNotIn("Fixed with Hours line", by_job)  # "Hours: 5" wins over the other numbers
         weekly = by_job["Weekly clean"]
         self.assertEqual((weekly["visits"], weekly["check"], weekly["next"]), (2, "Several different numbers", monday))
         self.assertEqual(weekly["open"], "https://secure.getjobber.com/work_orders/1")

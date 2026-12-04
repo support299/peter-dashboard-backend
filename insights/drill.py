@@ -393,8 +393,8 @@ def _capacity_review(metrics, period, **_):
         rows.append(row)
     rows.sort(key=lambda r: (r["next"], r["client"]))
     note = (
-        "These count 0 hours in the capacity forecast. Open the job in Jobber and write the cleaner-hours in its "
-        "instructions (e.g. “4hr job”), making sure its upcoming visits have them too. A job drops off this list "
+        "These count 0 hours in the capacity forecast. Open the job in Jobber and add a line with the cleaner-hours to its "
+        "instructions, like “Hours: 6” (any other numbers are then ignored), making sure its upcoming visits have them too. A job drops off this list "
         "once Jobber sends the change (within minutes, or by the nightly sync)."
     )
     return _result("Hours to fix in Jobber", HOURS_FIX_COLUMNS, rows, note=note, kicker="Next 4 weeks")

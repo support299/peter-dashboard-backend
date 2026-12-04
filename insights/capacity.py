@@ -2,8 +2,9 @@
 Cleaner-hours capacity from Jobber (Peter, Nov 2026). Groundwork: not shown to Cassidy until it has
 been checked against a real week with Peter.
 
-Booked hours  = the cleaner-hours written in each visit's Instructions ("4hr job", "5h job",
-                "3.5 hours", or "Estimated hours: 6–7" from the Pricing Calculator). The number is
+Booked hours  = the cleaner-hours written in each visit's Instructions: a line "Hours: 6" first (Peter, Dec 5 2026),
+                otherwise "4hr job", "5h job", "3.5 hours", or "Estimated hours: 6–7" from the Pricing
+                Calculator. The number is
                 the whole visit's labour, however many cleaners go. Each visit counts once; cancelled
                 visits don't count. A range ("8-10h job") counts the upper number, so free time is
                 never overstated. Visits with no hours or several different numbers count 0 and are
@@ -39,6 +40,19 @@ SINGLE = re.compile(_NUMBER + _UNIT, re.I)
 LABELLED = re.compile(
     r"\b(?:estimated|labou?r)\s+(?:labou?r\s+)?(?:hours?|hrs?|heures?)\s*[:=]\s*" + _NUMBER + r"(?:" + _TO + _NUMBER + r")?", re.I
 )
+# A line of its own starting with "Hours: 6" (Peter, Dec 5 2026: the office adds it to each job). When there is one, it
+# is the job's hours and every other number in the instructions is ignored ("7h job with the basement", "Monthly 7.5h").
+# Only at the start of a line (after any bullet, "1.", emoji, ** or spaces), so "Office hours: 9-5" never counts; the ":"
+# is needed ("Hours 2 cleaners" isn't hours), and it never reads past the end of the line. A time of day
+# ("Hours: 9am-5pm", "9:00-17:00", "6h30") isn't hours: the line is skipped and the rest is read as before.
+_GAP = r"[ \t*_]*"
+_LINE_TO = r"[ \t]*(?:-|–|—|to|à)[ \t]*"
+_NOT_TIME = r"(?!\d|[.,]\d|[ \t]*[ap]\.?m\b|[:h]\d)"
+HOURS_LINE = re.compile(
+    r"^[^\w\n]*(?:\d+[.)][ \t]*)?[^\w\n]*(?:hours?|hrs?|heures?)" + _GAP + r"[:=]" + _GAP
+    + _NUMBER + _NOT_TIME + r"(?:" + _LINE_TO + _NUMBER + _NOT_TIME + r")?(?!" + _LINE_TO + r"\d)",
+    re.I | re.M,
+)
 # Only these need someone to write the hours in Jobber; a range is counted (its higher number).
 NEEDS_FIX = ("missing", "unclear")
 SUFFIXES = re.compile(r"\b(?:A?TL|team lead(?:er)?)\b\.?", re.I)
@@ -55,6 +69,12 @@ def _num(text: str) -> Decimal:
 def parse_hours(text: str | None) -> tuple[Decimal | None, str]:
     """(hours, status): ok, range (upper number used), missing, or unclear (several different numbers)."""
     text = text or ""
+    lines = [(a, b) for a, b in HOURS_LINE.findall(text) if _num(b or a)]  # "Hours: 0" isn't hours
+    if lines:
+        values = {max(_num(a), _num(b or a)) for a, b in lines}
+        if len(values) > 1:
+            return None, "unclear"  # two "Hours:" lines that disagree
+        return values.pop(), "range" if any(b for a, b in lines) else "ok"
     labelled = LABELLED.findall(text)
     ranges = RANGE.findall(text) + [(a, b) for a, b in labelled if b]
     if ranges:
