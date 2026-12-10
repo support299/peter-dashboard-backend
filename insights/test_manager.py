@@ -1,5 +1,6 @@
 """Manager Overview for Cassidy (Nov 2026) and the capacity groundwork behind it."""
 
+import json
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal as D
 from unittest import mock
@@ -249,7 +250,7 @@ class PeterAnswersTests(MasterDashboardDataMixin, TestCase):
             Quote.objects.create(integration=self.integration, external_id=f"q-{client.external_id}-{Quote.objects.count()}", client=client, title=title, quote_status=status, sent_at=sent, **kw)
 
         people = {name: Client.objects.create(integration=self.integration, external_id=f"rq-{name}", name=name.title(), jobber_web_uri=f"https://secure.getjobber.com/clients/{name}") for name in
-                  ("carl", "dana", "erin", "fay", "gus", "hal", "ivy", "staff", "kim", "lou", "max", "ned")}
+                  ("carl", "dana", "erin", "fay", "gus", "hal", "ivy", "staff", "kim", "lou", "max", "ned", "oli")}
         Client.objects.filter(pk=people["staff"].pk).update(is_internal=True)
         first_clean(self.bob, "bob-1", 6)  # Bob's recurring job is archived: he needs one again
         first_clean(self.bob, "bob-2", 3)  # two first cleans: one row, the latest
@@ -272,7 +273,8 @@ class PeterAnswersTests(MasterDashboardDataMixin, TestCase):
         first_clean(people["lou"], "lou", 2.4, title="Move In/Out Cleaning - Detailed")  # counted as a first clean elsewhere, not here
         job = Job.objects.create(integration=self.integration, external_id="j-max", client=people["max"], title="Max - First Clean + Deep Clean", is_one_off=True)
         first_clean(people["max"], "max", 2.6, title="Occasional Custom Cleaning", job=job, is_first_clean=False)
-        first_clean(people["ned"], "ned", 2.8, title="Premier nettoyage")
+        first_clean(people["ned"], "ned", 2.8, title="Beaconsfield - Premier Ménage")  # Peter, Dec 9: "Premier" counts
+        first_clean(people["oli"], "oli", 2.9, title="Move In/Out Cleaning — Premium")  # "Premium" is a package, not "Premier"
         first_clean(people["max"], "max-touch", 1.5, title="Touch-Up", job=job, is_first_clean=False, is_touch_up=True)  # doesn't restart the 24h
         first_clean(self.dental, "dental", 0, start_at=now - timedelta(hours=4), end_at=now - timedelta(hours=2))  # not 24h yet
         first_clean(people["carl"], "carl-open", 2, is_complete=False)  # not done
@@ -421,6 +423,70 @@ class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):
             self.assertEqual(self.client.get(path).status_code, 403, path)
         self.assertEqual(self.client.post("/api/jobber/sync/").status_code, 403)
         self.assertEqual(self.client.get("/api/jobber/status/").status_code, 200)
+
+    def test_ignore_a_client_needing_a_recurring_quote(self):
+        """Peter, Dec 9: Ignore takes a client off "Needs recurring quote", logged, with Undo."""
+        from accounts.models import UserAccess
+        from insights.models import RecurringQuoteIgnore
+
+        now = at(TODAY, 12)
+        base = "/api/insights/manager/recurring-quote/ignore/"
+
+        def clean(client, ext, days, job, title="First Cleaning"):
+            return Visit.objects.create(
+                integration=self.integration, external_id=ext, client=client, job=job, title=f"{client.name} - {title}", is_complete=True,
+                start_at=now - timedelta(days=days), end_at=now - timedelta(days=days) + timedelta(hours=3), source_created_at=now - timedelta(days=10),
+            )
+
+        zoe, yan = (Client.objects.create(integration=self.integration, external_id=f"ig-{n}", name=n.title()) for n in ("zoe", "yan"))
+        zoe_job = Job.objects.create(integration=self.integration, external_id="j-zoe", client=zoe, is_one_off=True)
+        zoe_first = clean(zoe, "zoe-1", 4, zoe_job)
+        yan_first = clean(yan, "yan-1", 3, Job.objects.create(integration=self.integration, external_id="j-yan", client=yan, is_one_off=True))
+
+        def listed():
+            return [r["client"] for r in self.client.get("/api/insights/drill/?metric=needs_recurring_quote").json()["rows"]]
+
+        def post(path, body=None):
+            return self.client.post(base + path, data=json.dumps(body or {}), content_type="application/json")
+
+        with mock.patch("django.utils.timezone.now", return_value=now):
+            result = self.client.get("/api/insights/drill/?metric=needs_recurring_quote").json()
+            self.assertEqual((result["editable"], result["related"]["metric"]), ("recurring_quote", "recurring_quote_log"))
+            self.assertEqual(listed(), ["Yan", "Zoe"])
+            self.assertEqual(post("", {"visit_id": zoe_first.id, "reason": "  Said no on the phone  "}).status_code, 200)
+            self.assertEqual(listed(), ["Yan"])
+            self.assertEqual(self.client.get("/api/insights/manager/").json()["attention"]["needs_recurring_quote"], 1)
+            self.assertEqual(post("", {"visit_id": zoe_first.id}).status_code, 400)  # no longer on the list
+            self.assertEqual(post("", {"visit_id": "x"}).status_code, 400)
+            self.assertEqual(self.client.post(base, data="[1]", content_type="application/json").status_code, 400)  # not a server error
+            # The same first clean over a second visit (same job) stays ignored; a new first or deep clean brings her back.
+            clean(zoe, "zoe-2", 2, zoe_job)
+            self.assertEqual(listed(), ["Yan"])
+            clean(zoe, "zoe-deep", 1.5, Job.objects.create(integration=self.integration, external_id="j-zoe-2", client=zoe, is_one_off=True), title="Deep Cleaning")
+            self.assertEqual(listed(), ["Zoe", "Yan"])
+            # Undo puts the client back at once; the log keeps who did what.
+            self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 200)
+            self.assertEqual(listed(), ["Zoe"])
+            yan_ignore = RecurringQuoteIgnore.objects.get(client=yan)
+            self.assertEqual(post(f"{yan_ignore.id}/undo/").status_code, 200)
+            self.assertEqual(listed(), ["Zoe", "Yan"])
+            self.assertEqual(post(f"{yan_ignore.id}/undo/").status_code, 400)  # already undone
+            log = self.client.get("/api/insights/drill/?metric=recurring_quote_log").json()
+        self.assertEqual(log["related"]["metric"], "needs_recurring_quote")
+        rows = {r["client"]: r for r in log["rows"]}
+        self.assertEqual((rows["Zoe"]["reason"], rows["Zoe"]["by"], rows["Zoe"]["status"], rows["Zoe"]["can_undo"]), ("Said no on the phone", "c@x.ca", "Ignored", True))
+        self.assertEqual((rows["Zoe"]["title"], rows["Zoe"]["date"]), ("Zoe - First Cleaning", (now - timedelta(days=4)).date().isoformat()))
+        self.assertTrue(rows["Yan"]["status"].startswith("Undone by c@x.ca"))
+        self.assertFalse(rows["Yan"]["can_undo"])
+        # Only people who can open the list can ignore or undo.
+        other = get_user_model().objects.create_user("finance", "f@x.ca", "pw")
+        UserAccess.objects.create(user=other, pages=["master:revenue"])
+        self.client.force_login(other)
+        self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 403)
+        self.assertEqual(post(f"{yan_ignore.id}/undo/").status_code, 403)
+        self.assertEqual(self.client.get("/api/insights/drill/?metric=recurring_quote_log").status_code, 403)
+        self.client.logout()
+        self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 401)
 
     def test_everyone_else_keeps_full_access(self):
         other = get_user_model().objects.create_user("peter", "p@x.ca", "pw")

@@ -472,11 +472,53 @@ def _needs_recurring_quote(metrics, period, **_):
         for v in needs_recurring_quote(metrics, now)
     ]
     note = (
-        f"One-off first and deep cleans completed more than 24 hours ago (last {RECURRING_QUOTE_DAYS} days) with no \"Recurring Service\" quote sent "
-        "since they were booked, for clients with no recurring job. A client leaves the list once the quote is sent in Jobber, "
-        "or declined (archived)."
+        f"One-off first and deep cleans (\"First Clean\", \"Deep Clean\", \"Premier\") completed more than 24 hours ago (last {RECURRING_QUOTE_DAYS} days) "
+        "with no \"Recurring Service\" quote sent since they were booked, for clients with no recurring job. A client leaves the list "
+        "once the quote is sent in Jobber, or declined (archived). Ignore takes a client off by hand; it is logged, can be undone, "
+        "and a new first or deep clean brings them back."
     )
-    return _result("Needs recurring quote", RECURRING_QUOTE_COLUMNS, rows, note=note, kicker="As of today")
+    return _result(
+        "Needs recurring quote", RECURRING_QUOTE_COLUMNS, rows, note=note, kicker="As of today", editable="recurring_quote",
+        related={"metric": "recurring_quote_log", "title": "Ignored clients · log", "label": "Log of ignored clients"},
+    )
+
+
+RECURRING_QUOTE_LOG_COLUMNS = [
+    col("ignored_at", "Ignored on", "date"),
+    col("client", "Client"),
+    col("title", "Clean"),
+    col("date", "Clean date", "date"),
+    col("reason", "Reason"),
+    col("by", "Ignored by"),
+    col("status", "Status"),
+]
+
+
+def _recurring_quote_log(metrics, period, **_):
+    """Every client taken off "Needs recurring quote" by hand, latest first, with who undid it."""
+    from insights.models import RecurringQuoteIgnore
+
+    qs = RecurringQuoteIgnore.objects.filter(integration=metrics.integration)
+    rows = [
+        {
+            "id": row.id,
+            "ignored_at": _local(row.ignored_at),
+            "client": row.client_name,
+            "title": row.visit_title,
+            "date": _local(row.covers_until),
+            "reason": row.reason,
+            "by": row.ignored_by_name,
+            "status": f"Undone by {row.undone_by_name or 'someone'}, {_local(row.undone_at):%b} {_local(row.undone_at).day}" if row.undone_at else "Ignored",
+            "can_undo": not row.undone_at,
+        }
+        for row in qs[:LIMIT]
+    ]
+    note = "Clients taken off \"Needs recurring quote\" by hand. Undo puts the client back on the list (if they still need a quote)."
+    return _result(
+        "Ignored clients · log", RECURRING_QUOTE_LOG_COLUMNS, rows, total_rows=qs.count(), note=note, kicker="Needs recurring quote",
+        editable="recurring_quote_log",
+        related={"metric": "needs_recurring_quote", "title": "Needs recurring quote", "label": "← Back to the list"},
+    )
 
 
 # ——— clients ———
@@ -1035,6 +1077,7 @@ HANDLERS = {
     "revenue_day": _revenue_day,
     "first_visits_to_confirm": _first_visits_to_confirm,
     "needs_recurring_quote": _needs_recurring_quote,
+    "recurring_quote_log": _recurring_quote_log,
     "complaints_resolved": _complaints_resolved,
     "labour_hours": _labour_hours,
     "late_arrivals": _late_arrivals,

@@ -187,3 +187,34 @@ class AlertRule(models.Model):
 
     def __str__(self):
         return f"{self.metric} {self.condition} {self.threshold}"
+
+
+class RecurringQuoteIgnore(models.Model):
+    """
+    A client taken off "Needs recurring quote" by hand (Peter, Dec 9 2026), and the log of it: who, when, why,
+    and who undid it. It covers the clean it was made on (its job, and anything up to its date): a later
+    first/deep clean puts the client back on the list. The names and the clean are kept as they were, so
+    the log still reads right if the visit is later deleted in Jobber.
+    """
+
+    integration = models.ForeignKey(Integration, on_delete=models.CASCADE, related_name="+")
+    client = models.ForeignKey(Client, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")  # the log outlives it
+    job = models.ForeignKey(Job, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    visit_external_id = models.CharField(max_length=160, blank=True, default="")
+    covers_until = models.DateTimeField()  # the ignored clean's start: anything up to it stays hidden
+    client_name = models.CharField(max_length=255, blank=True, default="")
+    visit_title = models.CharField(max_length=500, blank=True, default="")
+    reason = models.TextField(blank=True, default="")
+    ignored_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    ignored_by_name = models.CharField(max_length=255, blank=True, default="")
+    ignored_at = models.DateTimeField(auto_now_add=True)
+    undone_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    undone_by_name = models.CharField(max_length=255, blank=True, default="")
+    undone_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-ignored_at", "-id"]
+        indexes = [models.Index(fields=["integration", "client", "undone_at"])]
+
+    def __str__(self):
+        return f"{self.client_name} ignored {self.ignored_at:%Y-%m-%d}"

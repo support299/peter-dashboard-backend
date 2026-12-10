@@ -17,7 +17,14 @@ from django.views.decorators.http import require_GET, require_http_methods
 
 from analytics.hub_models import HubEmployee, HubLeaveRequest
 from insights import periods
-from insights.attention import REBOOK_DAYS, needs_recurring_quote, overdue_complaints, visits_to_rebook
+from insights.attention import (
+    REBOOK_DAYS,
+    ignore_recurring_quote,
+    needs_recurring_quote,
+    overdue_complaints,
+    undo_recurring_quote_ignore,
+    visits_to_rebook,
+)
 from insights.daily_revenue import daily_revenue, revenue_limit, set_revenue_limit
 from insights.capacity import capacity_days, forecast, week_totals
 from insights.targets import month_forecast
@@ -189,6 +196,37 @@ def capacity_check(request):
         days = capacity_days(metrics.integration, start + timedelta(days=7 * i), start + timedelta(days=7 * i + 6), metrics.division)
         weeks.append({"start": start + timedelta(days=7 * i), "days": days, "totals": week_totals(days)})
     return respond({"weeks": weeks})
+
+
+def _recurring_quote_action(request, action):
+    """Whoever can open "Needs recurring quote" (owner, admins, Cassidy) can ignore a client or undo it."""
+    from insights.views import drill_allowed
+
+    if not drill_allowed(request.user, "needs_recurring_quote"):
+        return error("Your account doesn't have access to this list.", status=403)
+    metrics, _, _ = _context(request)
+    if not metrics:
+        return _no_integration()
+    try:
+        row = action(metrics)
+    except ValueError as exc:
+        return error(str(exc))
+    return respond({"id": row.id, "client": row.client_name, "undone": bool(row.undone_at)})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def recurring_quote_ignore(request):
+    body = _body(request)
+    if not isinstance(body, dict):  # e.g. a JSON list: answer "pick a client", not a server error
+        body = {}
+    return _recurring_quote_action(request, lambda metrics: ignore_recurring_quote(metrics, body.get("visit_id"), body.get("reason"), request.user))
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def recurring_quote_undo(request, pk):
+    return _recurring_quote_action(request, lambda metrics: undo_recurring_quote_ignore(metrics, pk, request.user))
 
 
 @csrf_exempt
