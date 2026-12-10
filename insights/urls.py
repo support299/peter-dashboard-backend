@@ -13,6 +13,8 @@ urlpatterns = [
     path("manager/revenue-limit/", protect(mv.revenue_limit_view, staff=True)),
     path("manager/recurring-quote/ignore/", protect(mv.recurring_quote_ignore)),
     path("manager/recurring-quote/ignore/<int:pk>/undo/", protect(mv.recurring_quote_undo)),
+    path("manager/attention/ignore/", protect(mv.attention_ignore)),
+    path("manager/attention/ignore/<int:pk>/undo/", protect(mv.attention_undo)),
     path("alerts/", protect(m.alerts)),
     path("alerts/<int:pk>/", protect(m.alert_detail, staff=True)),
     path("rules/", protect(m.rules, staff=True)),

@@ -5,8 +5,12 @@ Visits to rebook     = past visits (before today) that were never completed and 
                        called in sick. A visit leaves the list once it's completed, moved to a new date or
                        deleted in Jobber. Only the last REBOOK_DAYS days are listed, so years-old leftovers
                        don't bury yesterday's; older ones are counted separately.
+                       Peter, Dec 10 2026: unscheduled visits (no date in Jobber, not completed) are listed
+                       too, whatever their age, until they get a date or are completed or deleted.
 Overdue complaints   = complaints open for more than 1 business day (Mon–Fri). They stay until marked resolved
                        in the Hub.
+Ignore (Peter, Dec 10 2026) = visits to rebook, first visits to confirm and overdue complaints can be taken off
+                       their list by hand (AttentionIgnore: who, when, why), until someone undoes it.
 Needs recurring quote (Peter, Nov 26 2026) = a one-off first or deep clean (Peter, Nov 27: only visits whose
                        title, or their job's, says "first clean" or "deep clean"; move-in/out cleans don't
                        count) completed more than 24 hours ago, in the
@@ -55,24 +59,51 @@ def overdue_before(today: date) -> date:
     return day
 
 
+def ignored_keys(metrics, which: str) -> set:
+    """Items taken off a Needs-attention list by hand and not undone."""
+    from insights.models import AttentionIgnore
+
+    return set(AttentionIgnore.objects.filter(integration=metrics.integration, list=which, undone_at__isnull=True).values_list("item_key", flat=True))
+
+
 def visits_to_rebook(metrics, today: date | None = None):
-    """(listed visits, older count)."""
+    """(listed visits, older count). Listed: past visits of the last REBOOK_DAYS days and unscheduled ones."""
+    from django.db.models import Q
+
+    from insights.models import AttentionIgnore
     from operations.models import Visit
 
     today = today or timezone.localdate()
-    qs = Visit.objects.filter(integration=metrics.integration, start_at__lt=aware(today), is_complete=False, is_cancelled=False).exclude(
-        client__is_internal=True
+    qs = (
+        Visit.objects.filter(integration=metrics.integration, is_complete=False, is_cancelled=False)
+        .filter(Q(start_at__lt=aware(today)) | Q(start_at__isnull=True))
+        .exclude(client__is_internal=True)
+        .exclude(external_id__in=ignored_keys(metrics, AttentionIgnore.LIST_REBOOK))
     )
     if metrics.division:
         qs = qs.filter(division=metrics.division)
     since = aware(today - timedelta(days=REBOOK_DAYS))
-    return qs.filter(start_at__gte=since), qs.filter(start_at__lt=since).count()
+    return qs.filter(Q(start_at__gte=since) | Q(start_at__isnull=True)), qs.filter(start_at__lt=since).count()
+
+
+def first_visits_to_confirm(metrics) -> list:
+    from insights.bookings import to_confirm
+    from insights.models import AttentionIgnore
+
+    ignored = ignored_keys(metrics, AttentionIgnore.LIST_CONFIRM)
+    return [b for b in to_confirm(metrics.integration) if booking_key(b) not in ignored]
+
+
+def booking_key(booking) -> str:
+    return f"{booking.source}-{booking.id}"
 
 
 def overdue_complaints(metrics, today: date | None = None):
+    from insights.models import AttentionIgnore
+
     today = today or timezone.localdate()
     qs = HubComplaint.objects.exclude(status__iexact=HubComplaint.STATUS_RESOLVED).filter(submitted_date__lt=overdue_before(today))
-    return metrics._hub_clients(qs)
+    return metrics._hub_clients(qs).exclude(external_id__in=ignored_keys(metrics, AttentionIgnore.LIST_COMPLAINTS))
 
 
 def _done_at(visit):
@@ -183,6 +214,66 @@ def undo_recurring_quote_ignore(metrics, pk, user):
     row = RecurringQuoteIgnore.objects.filter(integration=metrics.integration, pk=pk).first()
     if row is None:
         raise ValueError("That entry no longer exists.")
+    if row.undone_at:
+        raise ValueError("Already undone.")
+    row.undone_at, row.undone_by, row.undone_by_name = timezone.now(), user, _who(user)
+    row.save(update_fields=["undone_at", "undone_by", "undone_by_name"])
+    return row
+
+
+def _listed_item(metrics, which: str, key: str):
+    """(client, title, date) of an item on the list right now, or None."""
+    from insights.drill import _client_name
+    from insights.models import AttentionIgnore
+
+    if which == AttentionIgnore.LIST_REBOOK:
+        visit = visits_to_rebook(metrics)[0].filter(external_id=key).select_related("client", "job").first()
+        if visit:
+            return _client_name(visit.client), visit.title or (visit.job.title if visit.job_id else ""), timezone.localtime(visit.start_at).date() if visit.start_at else None
+    elif which == AttentionIgnore.LIST_CONFIRM:
+        booking = next((b for b in first_visits_to_confirm(metrics) if booking_key(b) == key), None)
+        if booking:
+            return booking.name, booking.title, timezone.localtime(booking.approved).date() if booking.approved else None
+    elif which == AttentionIgnore.LIST_COMPLAINTS:
+        complaint = overdue_complaints(metrics).filter(external_id=key).first()
+        if complaint:
+            return complaint.client_name, complaint.complaint_type, complaint.event_date or complaint.submitted_date
+    return None
+
+
+def ignore_item(metrics, which, key, reason, user):
+    """Take an item off its Needs-attention list (logged). Raises ValueError with a message for the person."""
+    from insights.models import AttentionIgnore
+
+    if which not in dict(AttentionIgnore.LIST_CHOICES):
+        raise ValueError("Unknown list.")
+    key = str(key or "").strip()
+    found = _listed_item(metrics, which, key) if key else None
+    if found is None:
+        raise ValueError("This is no longer on the list. Close it and open it again to see the latest.")
+    client, title, day = found
+    return AttentionIgnore.objects.create(
+        integration=metrics.integration,
+        list=which,
+        item_key=key[:200],
+        client_name=(client or "")[:255],
+        title=(title or "")[:500],
+        item_date=day,
+        reason=str(reason or "").strip()[:IGNORE_REASON_MAX],
+        ignored_by=user,
+        ignored_by_name=_who(user),
+    )
+
+
+def undo_item(metrics, pk, user, allowed_lists):
+    """Put an ignored item back on its list (the log keeps who undid it). Raises ValueError / PermissionError."""
+    from insights.models import AttentionIgnore
+
+    row = AttentionIgnore.objects.filter(integration=metrics.integration, pk=pk).first()
+    if row is None:
+        raise ValueError("That entry no longer exists.")
+    if row.list not in allowed_lists:
+        raise PermissionError
     if row.undone_at:
         raise ValueError("Already undone.")
     row.undone_at, row.undone_by, row.undone_by_name = timezone.now(), user, _who(user)

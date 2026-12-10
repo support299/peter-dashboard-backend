@@ -218,3 +218,41 @@ class RecurringQuoteIgnore(models.Model):
 
     def __str__(self):
         return f"{self.client_name} ignored {self.ignored_at:%Y-%m-%d}"
+
+
+class AttentionIgnore(models.Model):
+    """
+    An item taken off a Needs-attention list by hand (Peter, Dec 10 2026), and the log of it: visits to rebook,
+    first visits to confirm, overdue complaints. The item stays off its list until someone undoes it; it leaves
+    the list anyway once it's done in Jobber or the Hub. What it was is kept as it was, for the log.
+    """
+
+    LIST_REBOOK = "visits_to_rebook"
+    LIST_CONFIRM = "first_visits_to_confirm"
+    LIST_COMPLAINTS = "complaints_overdue"
+    LIST_CHOICES = [
+        (LIST_REBOOK, "Visits to rebook"),
+        (LIST_CONFIRM, "First visits to confirm"),
+        (LIST_COMPLAINTS, "Overdue complaints"),
+    ]
+
+    integration = models.ForeignKey(Integration, on_delete=models.CASCADE, related_name="+")
+    list = models.CharField(max_length=40, choices=LIST_CHOICES)
+    item_key = models.CharField(max_length=200)  # the visit's Jobber id, "quote-12" / "calculator-7", the complaint's Hub id
+    client_name = models.CharField(max_length=255, blank=True, default="")
+    title = models.CharField(max_length=500, blank=True, default="")
+    item_date = models.DateField(null=True, blank=True)
+    reason = models.TextField(blank=True, default="")
+    ignored_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    ignored_by_name = models.CharField(max_length=255, blank=True, default="")
+    ignored_at = models.DateTimeField(auto_now_add=True)
+    undone_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    undone_by_name = models.CharField(max_length=255, blank=True, default="")
+    undone_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-ignored_at", "-id"]
+        indexes = [models.Index(fields=["integration", "list", "undone_at"])]
+
+    def __str__(self):
+        return f"{self.list} {self.item_key} ignored {self.ignored_at:%Y-%m-%d}"

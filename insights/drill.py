@@ -172,6 +172,7 @@ def _visit_rows(qs):
     return [
         {
             "id": v.id,
+            "ignore_key": v.external_id,  # what an ignore on "Visits to rebook" is stored by
             "kind": "visits",
             "date": _local(v.start_at),
             "client": _client_name(v.client),
@@ -200,12 +201,31 @@ def _visits_planned(metrics, period, **_):
     return _result("Planned visits", VISIT_COLUMNS, _visit_rows(qs), total_rows=qs.count())
 
 
+REBOOK_COLUMNS = [*VISIT_COLUMNS[:2], col("state", "Status"), *VISIT_COLUMNS[2:]]
+# The Needs-attention lists an item can be ignored on (AttentionIgnore.list), as their titles read.
+IGNORE_LISTS = {"visits_to_rebook": "Visits to rebook", "first_visits_to_confirm": "First visits to confirm", "complaints_overdue": "Overdue complaints"}
+
+
+def _ignore_log_link(which: str, label: str) -> dict:
+    return {"metric": "attention_ignore_log", "category": which, "title": f"Ignored · {IGNORE_LISTS[which]}", "label": label}
+
+
 def _visits_to_rebook(metrics, period, **_):
     from insights.attention import REBOOK_DAYS, visits_to_rebook
 
     qs, older = visits_to_rebook(metrics)
-    note = f"Past visits never completed, last {REBOOK_DAYS} days. {older} older ones aren't listed." if older else f"Past visits never completed, last {REBOOK_DAYS} days."
-    return _result("Visits to rebook", VISIT_COLUMNS, _visit_rows(qs), total_rows=qs.count(), note=note, kicker="As of today")
+    rows = _visit_rows(qs)
+    for row in rows:
+        row["state"] = "Not completed" if row["date"] else "Unscheduled"
+    note = (
+        f"Past visits never completed (last {REBOOK_DAYS} days), and unscheduled visits (no date in Jobber). "
+        + (f"{older} older past visits aren't listed. " if older else "")
+        + "Ignore takes a visit off the list; it is logged and can be undone."
+    )
+    return _result(
+        "Visits to rebook", REBOOK_COLUMNS, rows, total_rows=qs.count(), note=note, kicker="As of today",
+        editable="attention", ignore_list="visits_to_rebook", related=_ignore_log_link("visits_to_rebook", "Log of ignored visits"),
+    )
 
 
 def _revenue_expected(metrics, period, **_):
@@ -412,6 +432,7 @@ def _booking_rows(bookings):
     return [
         {
             "id": f"{b.source}-{b.id}",
+            "ignore_key": f"{b.source}-{b.id}",
             "date": _local(b.approved),
             "client": b.name or "—",
             "source": b.reference,
@@ -430,10 +451,15 @@ def _bookings_won(metrics, period, **_):
 
 
 def _first_visits_to_confirm(metrics, period, **_):
-    from insights.bookings import CONFIRM_DAYS, to_confirm
+    from insights.attention import first_visits_to_confirm
+    from insights.bookings import CONFIRM_DAYS
 
-    rows = _booking_rows(to_confirm(metrics.integration))
-    return _result("First visits to confirm", BOOKING_COLUMNS, rows, kicker="As of today", note=f"Bookings approved in the last {CONFIRM_DAYS} days with no visit scheduled in Jobber yet.")
+    rows = _booking_rows(first_visits_to_confirm(metrics))
+    return _result(
+        "First visits to confirm", BOOKING_COLUMNS, rows, kicker="As of today",
+        note=f"Bookings approved in the last {CONFIRM_DAYS} days with no visit scheduled in Jobber yet. Ignore takes one off the list; it is logged and can be undone.",
+        editable="attention", ignore_list="first_visits_to_confirm", related=_ignore_log_link("first_visits_to_confirm", "Log of ignored bookings"),
+    )
 
 
 RECURRING_QUOTE_COLUMNS = [
@@ -908,6 +934,7 @@ def _complaint_rows(qs):
         rows.append(
             {
                 "id": c.id,
+                "ignore_key": c.external_id,
                 "date": c.event_date,
                 "client": c.client_name,
                 "type": c.complaint_type,
@@ -938,7 +965,51 @@ def _complaints_open(metrics, period, **_):
 def _complaints_overdue(metrics, period, **_):
     from insights.attention import overdue_complaints
 
-    return _result("Overdue complaints", COMPLAINT_COLUMNS, _complaint_rows(overdue_complaints(metrics)), note="Open for more than 1 business day, until marked resolved in the Hub.", kicker="As of today")
+    return _result(
+        "Overdue complaints", COMPLAINT_COLUMNS, _complaint_rows(overdue_complaints(metrics)), kicker="As of today",
+        note="Open for more than 1 business day, until marked resolved in the Hub. Ignore takes one off the list; it is logged and can be undone.",
+        editable="attention", ignore_list="complaints_overdue", related=_ignore_log_link("complaints_overdue", "Log of ignored complaints"),
+    )
+
+
+IGNORE_LOG_COLUMNS = [
+    col("ignored_at", "Ignored on", "date"),
+    col("client", "Client"),
+    col("title", "Item"),
+    col("date", "Date", "date"),
+    col("reason", "Reason"),
+    col("by", "Ignored by"),
+    col("status", "Status"),
+]
+
+
+def _attention_ignore_log(metrics, period, category="", **_):
+    """Everything taken off one Needs-attention list by hand, latest first, with who undid it."""
+    from insights.models import AttentionIgnore
+
+    if category not in IGNORE_LISTS:
+        return _result("Not available", [], [], note="This list has no log.")
+    qs = AttentionIgnore.objects.filter(integration=metrics.integration, list=category)
+    rows = [
+        {
+            "id": row.id,
+            "ignored_at": _local(row.ignored_at),
+            "client": row.client_name,
+            "title": row.title,
+            "date": row.item_date,
+            "reason": row.reason,
+            "by": row.ignored_by_name,
+            "status": f"Undone by {row.undone_by_name or 'someone'}, {_local(row.undone_at):%b} {_local(row.undone_at).day}" if row.undone_at else "Ignored",
+            "can_undo": not row.undone_at,
+        }
+        for row in qs[:LIMIT]
+    ]
+    return _result(
+        f"Ignored · {IGNORE_LISTS[category]}", IGNORE_LOG_COLUMNS, rows, total_rows=qs.count(), kicker="Log",
+        note=f"Taken off \"{IGNORE_LISTS[category]}\" by hand. Undo puts it back on the list (if it still needs attention).",
+        editable="attention_log",
+        related={"metric": category, "title": IGNORE_LISTS[category], "label": "← Back to the list"},
+    )
 
 
 def _complaints_resolved(metrics, period, **_):
@@ -1078,6 +1149,7 @@ HANDLERS = {
     "first_visits_to_confirm": _first_visits_to_confirm,
     "needs_recurring_quote": _needs_recurring_quote,
     "recurring_quote_log": _recurring_quote_log,
+    "attention_ignore_log": _attention_ignore_log,
     "complaints_resolved": _complaints_resolved,
     "labour_hours": _labour_hours,
     "late_arrivals": _late_arrivals,

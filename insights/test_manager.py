@@ -235,6 +235,13 @@ class PeterAnswersTests(MasterDashboardDataMixin, TestCase):
         Client.objects.filter(pk=self.alice.pk).update(jobber_web_uri="https://secure.getjobber.com/clients/9")
         rows = drill(Metrics(self.integration), "visits_to_rebook", periods.build("month", TODAY))["rows"]
         self.assertEqual(rows[0]["open"], "https://secure.getjobber.com/clients/9")
+        # Peter, Dec 10: unscheduled visits (no date in Jobber) are listed too, whatever their age.
+        for ext, kw in (("unscheduled", {}), ("unscheduled-done", {"is_complete": True}), ("unscheduled-cancelled", {"is_cancelled": True})):
+            Visit.objects.create(integration=self.integration, external_id=ext, client=self.alice, start_at=None, source_created_at=at(TODAY - timedelta(days=400)), **kw)
+        listed, older = visits_to_rebook(Metrics(self.integration))
+        self.assertEqual((sorted(listed.values_list("external_id", flat=True)), older), (["sick", "unscheduled"], 1))
+        rows = drill(Metrics(self.integration), "visits_to_rebook", periods.build("month", TODAY))["rows"]
+        self.assertEqual([(r["ignore_key"], r["state"], r["date"]) for r in rows], [("unscheduled", "Unscheduled", None), ("sick", "Not completed", TODAY - timedelta(days=1))])
 
     def test_needs_recurring_quote(self):
         """Peter, Nov 26: first clean done 24h+ ago, last 30 days, no recurring quote sent since it was booked."""
@@ -487,6 +494,75 @@ class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):
         self.assertEqual(self.client.get("/api/insights/drill/?metric=recurring_quote_log").status_code, 403)
         self.client.logout()
         self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 401)
+
+    def test_ignore_on_rebook_confirm_and_complaints(self):
+        """Peter, Dec 10: the same Ignore (logged, with Undo) on visits to rebook, first visits to confirm, overdue complaints."""
+        from accounts.models import UserAccess
+        from insights.models import AttentionIgnore
+
+        now = at(TODAY, 12)
+        base = "/api/insights/manager/attention/ignore/"
+        Visit.objects.create(integration=self.integration, external_id="v-sick", client=self.alice, title="Alice - Weekly", start_at=at(TODAY - timedelta(days=2)))
+        Visit.objects.create(integration=self.integration, external_id="v-nodate", client=self.alice, title="Alice - Window cleaning", start_at=None)
+        quoted = Client.objects.create(integration=self.integration, external_id="ig-quoted", name="Quoted")
+        quote = Quote.objects.create(integration=self.integration, external_id="q-ig", client=quoted, quote_status="approved", subtotal=D(500),
+                                     source_created_at=now - timedelta(days=6), transitioned_at=now - timedelta(days=5))
+        HubComplaint.objects.create(external_id="c-late", client_name="Late Client", complaint_type="Missed spot", submitted_date=TODAY - timedelta(days=7),
+                                    event_date=TODAY - timedelta(days=8), status="open")
+
+        def keys(metric):
+            return [r["ignore_key"] for r in self.client.get(f"/api/insights/drill/?metric={metric}").json()["rows"]]
+
+        def post(path, body=None):
+            return self.client.post(base + path, data=json.dumps(body or {}), content_type="application/json")
+
+        with mock.patch("django.utils.timezone.now", return_value=now):
+            for metric in ("visits_to_rebook", "first_visits_to_confirm", "complaints_overdue"):
+                result = self.client.get(f"/api/insights/drill/?metric={metric}").json()
+                self.assertEqual((result["editable"], result["ignore_list"], result["related"]), ("attention", metric, result["related"]))
+                self.assertEqual((result["related"]["metric"], result["related"]["category"]), ("attention_ignore_log", metric))
+            self.assertEqual(sorted(keys("visits_to_rebook")), ["v-nodate", "v-sick"])
+            self.assertEqual(keys("first_visits_to_confirm"), [f"quote-{quote.id}"])
+            self.assertEqual(keys("complaints_overdue"), ["c-late"])
+            before = self.client.get("/api/insights/manager/").json()["attention"]
+            self.assertEqual((before["visits_to_rebook"], before["first_visits_to_confirm"], before["overdue_complaints"]), (2, 1, 1))
+
+            self.assertEqual(post("", {"list": "visits_to_rebook", "key": "v-nodate", "reason": "Client moved"}).status_code, 200)
+            self.assertEqual(post("", {"list": "first_visits_to_confirm", "key": f"quote-{quote.id}"}).status_code, 200)
+            self.assertEqual(post("", {"list": "complaints_overdue", "key": "c-late", "reason": "Handled by phone"}).status_code, 200)
+            self.assertEqual((keys("visits_to_rebook"), keys("first_visits_to_confirm"), keys("complaints_overdue")), (["v-sick"], [], []))
+            after = self.client.get("/api/insights/manager/").json()["attention"]
+            self.assertEqual((after["visits_to_rebook"], after["first_visits_to_confirm"], after["overdue_complaints"]), (1, 0, 0))
+            # Not on the list (any more), or not a list: a message, never a server error.
+            self.assertEqual(post("", {"list": "complaints_overdue", "key": "c-late"}).status_code, 400)
+            self.assertEqual(post("", {"list": "visits_to_rebook", "key": "nope"}).status_code, 400)
+            self.assertEqual(post("", {"list": "visits_to_rebook"}).status_code, 400)
+            self.assertEqual(post("", {"list": "expenses_cogs", "key": "x"}).status_code, 403)  # not her list
+            self.assertEqual(self.client.post(base, data="[1]", content_type="application/json").status_code, 403)
+            # One log per list; Undo puts the item back.
+            log = self.client.get("/api/insights/drill/?metric=attention_ignore_log&category=complaints_overdue").json()
+            self.assertEqual([(r["client"], r["title"], r["reason"], r["by"], r["status"]) for r in log["rows"]], [("Late Client", "Missed spot", "Handled by phone", "c@x.ca", "Ignored")])
+            self.assertEqual(log["related"], {"metric": "complaints_overdue", "title": "Overdue complaints", "label": "← Back to the list"})
+            rebook_log = self.client.get("/api/insights/drill/?metric=attention_ignore_log&category=visits_to_rebook").json()["rows"]
+            self.assertEqual([(r["client"], r["title"], r["date"]) for r in rebook_log], [("Alice", "Alice - Window cleaning", None)])
+            self.assertEqual(self.client.get("/api/insights/drill/?metric=attention_ignore_log&category=nope").json()["rows"], [])
+            row = AttentionIgnore.objects.get(list="complaints_overdue")
+            self.assertEqual(post(f"{row.id}/undo/").status_code, 200)
+            self.assertEqual(keys("complaints_overdue"), ["c-late"])
+            self.assertEqual(post(f"{row.id}/undo/").status_code, 400)  # already undone
+            log = self.client.get("/api/insights/drill/?metric=attention_ignore_log&category=complaints_overdue").json()["rows"]
+            self.assertTrue(log[0]["status"].startswith("Undone by c@x.ca"))
+            self.assertFalse(log[0]["can_undo"])
+        # Only people who can open these lists can ignore or undo.
+        other = get_user_model().objects.create_user("finance", "f@x.ca", "pw")
+        UserAccess.objects.create(user=other, pages=["master:revenue"])
+        self.client.force_login(other)
+        self.assertEqual(post("", {"list": "visits_to_rebook", "key": "v-sick"}).status_code, 403)
+        rebook = AttentionIgnore.objects.get(list="visits_to_rebook")
+        self.assertEqual(post(f"{rebook.id}/undo/").status_code, 403)
+        self.assertEqual(self.client.get("/api/insights/drill/?metric=attention_ignore_log&category=visits_to_rebook").status_code, 403)
+        self.client.logout()
+        self.assertEqual(post("", {"list": "visits_to_rebook", "key": "v-sick"}).status_code, 401)
 
     def test_everyone_else_keeps_full_access(self):
         other = get_user_model().objects.create_user("peter", "p@x.ca", "pw")

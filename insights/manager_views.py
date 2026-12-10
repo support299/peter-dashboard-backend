@@ -19,9 +19,12 @@ from analytics.hub_models import HubEmployee, HubLeaveRequest
 from insights import periods
 from insights.attention import (
     REBOOK_DAYS,
+    first_visits_to_confirm,
+    ignore_item,
     ignore_recurring_quote,
     needs_recurring_quote,
     overdue_complaints,
+    undo_item,
     undo_recurring_quote_ignore,
     visits_to_rebook,
 )
@@ -105,10 +108,8 @@ def staffing() -> dict:
 
 
 def attention(metrics) -> dict:
-    from insights.bookings import to_confirm
-
     rebook, older = visits_to_rebook(metrics)
-    confirm = to_confirm(metrics.integration)
+    confirm = first_visits_to_confirm(metrics)
     return {
         "first_visits_to_confirm": len(confirm),
         "visits_to_rebook": rebook.count(),
@@ -227,6 +228,49 @@ def recurring_quote_ignore(request):
 @require_http_methods(["POST"])
 def recurring_quote_undo(request, pk):
     return _recurring_quote_action(request, lambda metrics: undo_recurring_quote_ignore(metrics, pk, request.user))
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def attention_ignore(request):
+    """Visits to rebook, first visits to confirm, overdue complaints: whoever can open the list can ignore an item."""
+    from insights.views import drill_allowed
+
+    body = _body(request)
+    if not isinstance(body, dict):
+        body = {}
+    which = str(body.get("list") or "")
+    if not drill_allowed(request.user, which):
+        return error("Your account doesn't have access to this list.", status=403)
+    metrics, _, _ = _context(request)
+    if not metrics:
+        return _no_integration()
+    try:
+        row = ignore_item(metrics, which, body.get("key"), body.get("reason"), request.user)
+    except ValueError as exc:
+        return error(str(exc))
+    return respond({"id": row.id, "client": row.client_name, "undone": False})
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def attention_undo(request, pk):
+    from insights.models import AttentionIgnore
+    from insights.views import drill_allowed
+
+    allowed = [key for key, _ in AttentionIgnore.LIST_CHOICES if drill_allowed(request.user, key)]
+    if not allowed:
+        return error("Your account doesn't have access to this list.", status=403)
+    metrics, _, _ = _context(request)
+    if not metrics:
+        return _no_integration()
+    try:
+        row = undo_item(metrics, pk, request.user, allowed)
+    except PermissionError:
+        return error("Your account doesn't have access to this list.", status=403)
+    except ValueError as exc:
+        return error(str(exc))
+    return respond({"id": row.id, "client": row.client_name, "undone": True})
 
 
 @csrf_exempt
