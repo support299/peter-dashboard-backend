@@ -152,6 +152,8 @@ def monthly_series(metrics: Metrics, key: str, first: date, last: date) -> dict:
     if key in ("leads", "new_prospects", "leads_first_clean"):
         out = defaultdict(Decimal)
         for lead in metrics.leads():
+            if division and lead.division != division:
+                continue
             if first <= lead.date < add_months(last, 1) and (key == "leads" or not lead.existing_client) and (key != "leads_first_clean" or lead.first_clean):
                 out[month_start(lead.date)] += 1
         return out
@@ -196,8 +198,6 @@ def series(metrics: Metrics, key: str, range_key: str = "12m", grain: str | None
     if finance:
         parts_by_month = ledger.monthly_parts(first, last)
         revenue = monthly_series(metrics, "revenue", first, last)
-    elif key in ("leads", "lead_conversion") and metrics.division:
-        return {"metric": key, "label": meta["label"], "kind": meta["kind"], "available": False, "note": "Leads aren't split by division.", "points": []}
     elif key == "late_arrivals" and metrics.division:
         return {"metric": key, "label": meta["label"], "kind": meta["kind"], "available": False, "note": "Late arrivals aren't split by division.", "points": []}
     elif key == "lead_conversion":

@@ -105,9 +105,10 @@ class CapacityTests(MasterDashboardDataMixin, TestCase):
         self.assertEqual((tue["availability"], tue["bookable"]), ("unconfirmed", None))
         totals = week_totals(days)
         self.assertEqual((totals["booked"], totals["shortfall"], totals["unconfirmed_days"], totals["to_review"]), (D(19), D("7.5"), 1, 1))
+        # With a division picked (Peter, Dec 11 2026): booked is the division's, bookable and shortfall the shared crew's.
         commercial = capacity_days(self.integration, monday, monday, division="commercial")[0]
-        self.assertEqual((commercial["booked"], commercial["bookable"]), (D(10), None))  # available is company-wide
-        self.assertEqual(week_totals([commercial])["bookable"], None)  # not a misleading 0
+        self.assertEqual((commercial["booked"], commercial["booked_all"], commercial["bookable"], commercial["shortfall"]), (D(10), D(14), D(0), D("7.5")))
+        self.assertEqual(week_totals([commercial])["shortfall"], D("7.5"))
 
 
 class LeaveAndTaskSyncTests(TestCase):
@@ -323,7 +324,15 @@ class PeterAnswersTests(MasterDashboardDataMixin, TestCase):
         october = periods.build("month", TODAY)
         metrics = Metrics(self.integration)
         self.assertEqual((metrics.value("bookings_won", october), metrics.value("avg_booking_price", october)), (3, D("300.00")))  # the $0 one counts, but not in the average
-        self.assertIsNone(Metrics(self.integration, division="residential").value("bookings_won", october))  # like leads
+        # By division (Peter, Dec 11 2026): the client's division in Jobber; none set and no title match: residential.
+        Client.objects.filter(external_id="q-c1").update(division="commercial")
+        commercial, residential = Metrics(self.integration, division="commercial"), Metrics(self.integration, division="residential")
+        self.assertEqual((commercial.value("bookings_won", october), commercial.value("avg_booking_price", october)), (1, D("400.00")))
+        self.assertEqual((residential.value("bookings_won", october), residential.value("avg_booking_price", october)), (2, D("200.00")))
+        # None in a division: an average of nothing says so, not "Data starts on…".
+        rentals = Metrics(self.integration, division="rentals")
+        self.assertEqual(rentals.value("bookings_won", october), 0)
+        self.assertEqual(rentals.card("avg_booking_price", october, {})["note"], "No bookings in this period.")
 
     def test_target_forecast_and_still_to_book(self):
         self._invoice("ly", self.bob, None, date(2025, 10, 20), [("Cleaning", "1000")])
@@ -401,6 +410,11 @@ class BookingsTests(MasterDashboardDataMixin, TestCase):
         waiting = to_confirm(self.integration, now=now)
         self.assertEqual(sorted(b.source for b in waiting), ["calculator", "quote"])
         self.assertEqual({b.kind for b in waiting}, {"One-off"})
+        # By division (Peter, Dec 11 2026): the quote's client is commercial; the calculator booking has no services: residential.
+        quoted.division = "commercial"
+        quoted.save(update_fields=["division"])
+        self.assertEqual([b.source for b in to_confirm(self.integration, now=now, division="commercial")], ["quote"])
+        self.assertEqual([b.source for b in to_confirm(self.integration, now=now, division="residential")], ["calculator"])
 
 
 class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):

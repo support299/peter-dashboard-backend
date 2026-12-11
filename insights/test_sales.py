@@ -72,6 +72,37 @@ class SalesFunnelTests(MasterDashboardDataMixin, TestCase):
         calc(3, date(2026, 9, 1), email="x@mail.ca")  # 123 days after last contact: new lead
         self.assertEqual([lead.date for lead in self.metrics().leads()], [date(2026, 3, 1), date(2026, 9, 1)])
 
+    def test_leads_by_division(self):
+        """Peter, Dec 11 2026: a calculator lead by its services (residential if any is), a Jobber request by its client."""
+        from insights.bookings import calculator_division
+        from operations.taxonomy import clear_taxonomy_cache, seed_taxonomy_defaults
+
+        seed_taxonomy_defaults()
+        self.addCleanup(clear_taxonomy_cache)
+        self.assertEqual(calculator_division(["Window Cleaning"]), "specialized")
+        self.assertEqual(calculator_division(["Carpet Cleaning", "Window Cleaning"]), "specialized")
+        self.assertEqual(calculator_division(["Residential: First Cleaning", "Window Cleaning"]), "residential")
+        self.assertEqual(calculator_division(["Move In/Out Cleaning"]), "residential")
+        self.assertEqual(calculator_division([]), "residential")
+
+        calc(1, date(2026, 9, 2), email="home@mail.ca")
+        PricingSubmission.objects.filter(external_id="s1").update(service_names=["Residential: First Cleaning", "Window Cleaning"])
+        calc(2, date(2026, 9, 3), email="windows@mail.ca")
+        PricingSubmission.objects.filter(external_id="s2").update(service_names=["Window Cleaning"])
+        office = Client.objects.create(integration=self.integration, external_id="c-office", name="Office Inc", division="commercial")
+        JobberRequest.objects.create(integration=self.integration, external_id="r-office", client=office, source_created_at=at(date(2026, 9, 4)))
+        september = periods.build("month", date(2026, 9, 1))
+        counts = {}
+        for division in ("", "residential", "specialized", "commercial", "rentals"):
+            m = Metrics(self.integration, division)
+            counts[division] = m.value("leads", september)
+            self.assertIsNotNone(m.value("open_leads", september))
+        self.assertEqual(counts, {"": 3, "residential": 1, "specialized": 1, "commercial": 1, "rentals": 0})
+        # Raw counts aren't split: blank with a division, and said so.
+        specialized = Metrics(self.integration, "specialized")
+        self.assertIsNone(specialized.value("calculator_estimates", september))
+        self.assertIn("aren't split by division", specialized.card("calculator_estimates", september, {})["note"])
+
     def test_jobber_request_and_quote(self):
         request = JobberRequest.objects.create(integration=self.integration, external_id="r1", client=self.newbie, source_created_at=at(date(2026, 9, 1)))
         Quote.objects.create(integration=self.integration, external_id="q1", client=self.newbie, request=request, quote_status="approved", sent_at=at(date(2026, 9, 3)))

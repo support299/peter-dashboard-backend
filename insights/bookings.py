@@ -11,6 +11,8 @@ Recurring         = the client got a recurring job created from the booking's cr
 Scheduled         = a visit (not cancelled) was created for the client on/after the booking: on a new job,
                     or added to a job they already had.
 First visits to confirm = bookings of the last CONFIRM_DAYS days that aren't scheduled yet, one-off or recurring.
+Division (Peter, Dec 11 2026) = a quote: its client's division in Jobber, else its title through the Division
+                    rules. A calculator booking: its services (calculator_division).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ class Booking:
     client_ids: set = field(default_factory=set)
     recurring: bool = False
     scheduled: bool = False
+    division: str = ""
 
     @property
     def kind(self) -> str:
@@ -50,6 +53,29 @@ class Booking:
 
 def _name(first, last, company, fallback=""):
     return " ".join(p for p in (first, last) if p).strip() or company or fallback
+
+
+RESIDENTIAL = "residential"
+
+
+def calculator_division(services) -> str:
+    """
+    A Pricing Calculator quote's division (Peter, Dec 11 2026: mostly residential, some specialized, no commercial):
+    each service through the Division rules (Admin), as Jobber jobs are; residential if any service is, so
+    "First Cleaning + Window Cleaning" stays residential and "Window Cleaning" alone is specialized.
+    """
+    from operations.taxonomy import classify_division
+
+    found = [classify_division(name) for name in services or [] if name]
+    found = [d for d in found if d]
+    return RESIDENTIAL if not found or RESIDENTIAL in found else found[0]
+
+
+def text_division(*texts) -> str:
+    """A division from free text (a quote or request title) through the Division rules; residential when nothing matches."""
+    from operations.taxonomy import classify_division
+
+    return classify_division(*texts) or RESIDENTIAL
 
 
 def approved_bookings(integration, start: datetime, end: datetime) -> list[Booking]:
@@ -79,7 +105,8 @@ def approved_bookings(integration, start: datetime, end: datetime) -> list[Booki
         name = _name(client.first_name, client.last_name, client.company_name, client.name) if client else ""
         bookings.append(
             Booking("quote", q.id, q.source_created_at or q.transitioned_at, q.transitioned_at, client.name if client and client.name else name, q.subtotal if q.subtotal is not None else q.total,
-                    link=q.jobber_web_uri, reference=f"Quote #{q.quote_number}" if q.quote_number else "Quote", title=q.title, client_ids={q.client_id} if q.client_id else set())
+                    link=q.jobber_web_uri, reference=f"Quote #{q.quote_number}" if q.quote_number else "Quote", title=q.title, client_ids={q.client_id} if q.client_id else set(),
+                    division=(client.division if client else "") or text_division(q.title))
         )
     # The calculator has no "approved at": its last update is the approval (nothing edits it after that).
     for s in PricingSubmission.objects.filter(is_deleted=False, status__in=CALC_ACCEPTED, source_updated_at__gte=start, source_updated_at__lt=end):
@@ -90,7 +117,7 @@ def approved_bookings(integration, start: datetime, end: datetime) -> list[Booki
         services = ", ".join(s.service_names or [])
         bookings.append(
             Booking("calculator", s.id, s.source_created_at or s.source_updated_at, s.source_updated_at, _name(s.customer_first_name, s.customer_last_name, s.customer_company, email), s.final_total,
-                    link=s.quote_url, reference="Pricing Calculator", title=services, client_ids=ids)
+                    link=s.quote_url, reference="Pricing Calculator", title=services, client_ids=ids, division=calculator_division(s.service_names))
         )
 
     # The same person booking through the calculator and an accepted Jobber quote is one booking.
@@ -122,8 +149,8 @@ def approved_bookings(integration, start: datetime, end: datetime) -> list[Booki
     return sorted(bookings, key=lambda b: b.approved)
 
 
-def to_confirm(integration, now: datetime | None = None) -> list[Booking]:
+def to_confirm(integration, now: datetime | None = None, division: str = "") -> list[Booking]:
     """First visits to confirm: approved in the last CONFIRM_DAYS days, nothing scheduled yet. Newest first."""
     now = now or timezone.now()
     rows = approved_bookings(integration, now - timedelta(days=CONFIRM_DAYS), now + timedelta(days=1))
-    return [b for b in reversed(rows) if not b.scheduled]
+    return [b for b in reversed(rows) if not b.scheduled and (not division or b.division == division)]

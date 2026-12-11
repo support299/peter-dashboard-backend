@@ -52,8 +52,19 @@ HOURS_DIVISION_NOTE = "Hours are not split by division, so this is shown for all
 # On a day or week, MRR moves only through recurring jobs starting or being cancelled (see mrr.event_movements).
 MONTH_ONLY_MRR = {"mrr_starting", "mrr_expansion", "mrr_contraction", "mrr_paused_net", "mrr_untracked", "recurring_retention"}
 MONTH_ONLY_NOTE = "Worked out by month only. Pick Month, Quarter or Year to see it."
-LATE_DIVISION_NOTE = "Late arrivals aren't split by division, so this is shown for all divisions only."
-LEADS_DIVISION_NOTE = "Leads aren't split by division (a calculator quote has no division yet), so this is shown for all divisions only."
+# Not tied to a division: shown company-wide with a division picked, and said so (Peter, Dec 11 2026).
+COMPANY_WIDE_NOTES = {
+    "late_arrivals": "Late arrivals aren't split by division: this is the whole company.",
+    "absences": "Absences aren't split by division: this is the whole company.",
+    "google": "Google reviews are for the whole company, not one division.",
+}
+# An average of nothing has no value: say why, not "Data starts on…" (common with a small division picked).
+EMPTY_AVERAGES = {
+    "avg_booking_price": "No bookings in this period.",
+    "feedback_score": "No feedback in this period.",
+    "days_to_first_clean": "No first cleanings from this period's leads yet.",
+}
+LEADS_DIVISION_NOTE ="Calculator estimates and Jobber quotes sent aren't split by division, so this is shown for all divisions only."
 
 
 def kpi(label, kind="currency", better="up", drill=None, note=None, point_in_time=False, source=None):
@@ -445,7 +456,7 @@ class HubMetrics:
         return HubLateArrival.objects.filter(date__gte=period.start, date__lte=period.end)
 
     def _late_arrivals(self, period):
-        if self.division or not self._has("late_arrivals", period):
+        if not self._has("late_arrivals", period):
             return None
         return self.late_arrivals(period).count()
 
@@ -621,7 +632,7 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
         elif current is None and key in MONTH_ONLY_MRR and period.kind in SHORT_KINDS:
             payload["note"] = MONTH_ONLY_NOTE
         elif current is None and not meta["note"]:
-            payload["note"] = self._unavailable_note(key)
+            payload["note"] = self._unavailable_note(key, period)
         elif current is not None and start and period.start < start and not meta["point_in_time"]:
             # Data began part-way through the period: say so rather than imply a full period.
             payload["note"] = f"Only includes data from {_day(start)}."
@@ -631,6 +642,8 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
             payload["note"] = "Pricing Calculator quotes only: " + jobber_sync_note("requests")
         if meta["source"] == "hours" and self.division and key != "revenue_per_labour_hour":
             payload["note"] = HOURS_DIVISION_NOTE
+        if self.division and current is not None and meta["source"] in COMPANY_WIDE_NOTES:
+            payload["note"] = COMPANY_WIDE_NOTES[meta["source"]]
         if current is not None:
             from insights.alerts import triggered
 
@@ -639,7 +652,9 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
                 payload["alerts"] = hits
         return payload
 
-    def _unavailable_note(self, key):
+    def _unavailable_note(self, key, period: Period | None = None):
+        if key in EMPTY_AVERAGES and period and self._has(KPIS[key]["source"], period) and not (key == "avg_booking_price" and jobber_sync_note("quotes")):
+            return EMPTY_AVERAGES[key]
         if key in ("mrr_expansion", "mrr_contraction"):
             start = add_months(tracking_month(), 1)
             return f"Price and frequency changes are tracked from {_day(start)}, the first full month after tracking started."
@@ -647,10 +662,8 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
             start = self.data_starts().get("cancellations")
             return f"Cancellation records start on {_day(start)}." if start else "No cancellation records yet."
         source = KPIS[key].get("source")
-        if source == "leads" and self.division:
+        if key in ("calculator_estimates", "jobber_quotes") and self.division:
             return LEADS_DIVISION_NOTE
-        if source == "late_arrivals" and self.division:
-            return LATE_DIVISION_NOTE
         if key == "jobber_quotes" and not self.division:
             return jobber_sync_note("quotes") or "No data for this period."
         if source in ("leads", "payments") and not self.data_starts().get(source):

@@ -115,17 +115,20 @@ def capacity_days(integration, start: date, end: date, division: str = "") -> li
     days = {start + timedelta(days=i): None for i in range((end - start).days + 1)}
     lo = timezone.make_aware(timezone.datetime.combine(start, timezone.datetime.min.time()))
     hi = timezone.make_aware(timezone.datetime.combine(end + timedelta(days=1), timezone.datetime.min.time()))
-    booked = defaultdict(lambda: Decimal(0))
+    booked = defaultdict(lambda: Decimal(0))  # the chosen division's (all of them when none is picked)
+    booked_all = defaultdict(lambda: Decimal(0))  # every division: what the shared crew's free hours come from
     by_division = defaultdict(lambda: defaultdict(Decimal))
     review = defaultdict(list)
     visits = Visit.objects.filter(integration=integration, start_at__gte=lo, start_at__lt=hi, is_cancelled=False).exclude(
         client__is_internal=True
     )
-    if division:
-        visits = visits.filter(division=division)
     for visit in visits.select_related("client").only("id", "job_id", "start_at", "instructions", "title", "division", "client__name"):
         day = timezone.localtime(visit.start_at).date()
         hours, status = parse_hours(visit.instructions)
+        if hours is not None:
+            booked_all[day] += hours
+        if division and visit.division != division:
+            continue
         if hours is not None:
             booked[day] += hours
             by_division[day][visit.division or "unassigned"] += hours
@@ -147,19 +150,19 @@ def capacity_days(integration, start: date, end: date, division: str = "") -> li
         row = {
             "date": day,
             "booked": booked[day],
+            "booked_all": booked_all[day],
             "booked_by_division": dict(by_division[day]),
             "cleaners": people,
             "cleaners_from": how,
             "available": available,
             "availability": "confirmed" if available is not None else "unconfirmed",
-            "bookable": max(available - booked[day], Decimal(0)) if available is not None else None,
-            "shortfall": max(booked[day] - available, Decimal(0)) if available is not None else None,
+            # The crew is shared by every division (Peter, Dec 11 2026), so bookable and shortfall are always the
+            # whole company's, also with a division picked; only "booked" (and what to review) is the division's.
+            "bookable": max(available - booked_all[day], Decimal(0)) if available is not None else None,
+            "shortfall": max(booked_all[day] - available, Decimal(0)) if available is not None else None,
             "task_notes": (task.instructions or "").strip() if task else "",
             "review": review[day],
         }
-        if division:
-            # Available hours are company-wide: with a division picked, only booked hours are filtered.
-            row["bookable"] = row["shortfall"] = None
         out.append(row)
     return out
 
@@ -167,10 +170,10 @@ def capacity_days(integration, start: date, end: date, division: str = "") -> li
 def week_totals(days: list[dict]) -> dict:
     """Bookable and shortfall add up separately: Tuesday's openings don't cover Wednesday's shortage."""
     confirmed = [d for d in days if d["available"] is not None]
-    # With a division picked, bookable/shortfall are blank per day (available is company-wide): keep them blank here too.
     open_days = [d for d in confirmed if d["bookable"] is not None]
     return {
         "booked": sum((d["booked"] for d in days), Decimal(0)),
+        "booked_all": sum((d["booked_all"] for d in days), Decimal(0)),
         "available": sum((d["available"] for d in confirmed), Decimal(0)) if confirmed else None,
         "bookable": sum((d["bookable"] for d in open_days), Decimal(0)) if open_days else None,
         "shortfall": sum((d["shortfall"] for d in open_days), Decimal(0)) if open_days else None,
@@ -223,17 +226,16 @@ def _adjust_for_leave(row: dict, approved: list, pending: list) -> dict:
         row["available"] = HOURS_PER_CLEANER * len(row["cleaners"])
     maybe = _on_leave(row["cleaners"], pending)
     row["pending_leave"] = maybe
-    division_view = row["bookable"] is None
-    if not division_view:
-        row["bookable"] = max(row["available"] - row["booked"], Decimal(0))
-        row["shortfall"] = max(row["booked"] - row["available"], Decimal(0))
-        if maybe:
-            available = row["available"] - HOURS_PER_CLEANER * len(maybe)
-            row["if_approved"] = {
-                "available": available,
-                "bookable": max(available - row["booked"], Decimal(0)),
-                "shortfall": max(row["booked"] - available, Decimal(0)),
-            }
+    booked = row["booked_all"]
+    row["bookable"] = max(row["available"] - booked, Decimal(0))
+    row["shortfall"] = max(booked - row["available"], Decimal(0))
+    if maybe:
+        available = row["available"] - HOURS_PER_CLEANER * len(maybe)
+        row["if_approved"] = {
+            "available": available,
+            "bookable": max(available - booked, Decimal(0)),
+            "shortfall": max(booked - available, Decimal(0)),
+        }
     return row
 
 

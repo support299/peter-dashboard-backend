@@ -91,7 +91,7 @@ def first_visits_to_confirm(metrics) -> list:
     from insights.models import AttentionIgnore
 
     ignored = ignored_keys(metrics, AttentionIgnore.LIST_CONFIRM)
-    return [b for b in to_confirm(metrics.integration) if booking_key(b) not in ignored]
+    return [b for b in to_confirm(metrics.integration, division=metrics.division) if booking_key(b) not in ignored]
 
 
 def booking_key(booking) -> str:

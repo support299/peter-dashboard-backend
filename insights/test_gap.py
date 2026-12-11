@@ -90,7 +90,10 @@ class GapTests(MasterDashboardDataMixin, TestCase):
         self.assertEqual(next(r for r in data["employees"] if r["employee"] == "Rose")["late"], 1)
         drill = self.client.get("/api/insights/drill/?metric=late_arrivals&period=month&anchor=2026-09-01").json()
         self.assertEqual(drill["rows"][0]["comment"], "Traffic")
-        self.assertIsNone(Metrics(self.integration, "residential").value("late_arrivals", self.september))
+        # Not split by division: with one picked, the whole company's, with a note (Peter, Dec 11 2026).
+        residential = Metrics(self.integration, "residential")
+        self.assertEqual(residential.value("late_arrivals", self.september), 1)
+        self.assertIn("whole company", residential.card("late_arrivals", self.september, {})["note"])
 
     # ——— team leaders ———
     def test_visit_leader_is_the_one_team_leader_assigned(self):

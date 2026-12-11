@@ -429,12 +429,15 @@ def sales(request):
         {
             **_period_payload(period, comps),
             "data_start": metrics.data_starts().get("leads"),
-            "division_note": metrics.division and "Leads aren't split by division, so this page shows the whole company.",
+            "division_note": metrics.division and (
+                "A Pricing Calculator lead counts in the division of the services chosen (e.g. window or carpet cleaning: Specialized; "
+                "with any residential service: Residential); a Jobber request in its client's division."
+            ),
             "funnel": _cards(metrics, pk.SALES_FUNNEL, period, comps),
             "quotes": _cards(metrics, pk.SALES_QUOTES, period, comps),
             "rates": _cards(metrics, pk.SALES_RATES, period, comps),
             "marketing": _cards(metrics, pk.SALES_MARKETING, period, comps),
-            "sources": metrics.lead_sources(period) if not metrics.division else [],
+            "sources": metrics.lead_sources(period),
             "sync_notes": [note for note in (jobber_sync_note("requests"), jobber_sync_note("quotes")) if note],
         }
     )

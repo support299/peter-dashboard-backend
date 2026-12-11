@@ -7,6 +7,9 @@ starts only if the person had no contact for LEAD_GAP_DAYS.
 
 Funnel (for the period's leads who weren't already clients):
 lead → quoted → accepted → first cleaning → recurring.
+
+Division (Peter, Dec 11 2026): a lead's division comes from its first touch: a calculator quote's services
+(mostly residential, some specialized), a Jobber request's client (else its title). See insights.bookings.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from django.db.models import Min, Q, Sum
 from django.utils import timezone
 
 from analytics.pricing_models import PricingSubmission
+from insights.bookings import calculator_division, text_division
 from insights.models import RecurringPlan
 from operations.models import Client, JobberRequest, PaymentRecord, Quote
 
@@ -86,6 +90,7 @@ class Lead:
     recurring: bool = False
     link: str = ""
     touches: int = 1
+    division: str = ""  # from the lead's first touch (Peter, Dec 11 2026), see bookings.calculator_division
 
 
 class _People:
@@ -119,7 +124,7 @@ class SalesMetrics:
             return self._cache[key]
         people = _People()
         clients = {}
-        for c in Client.objects.filter(integration=self.integration).values("id", "email", "phone", "is_internal", "name", "company_name", "jobber_web_uri"):
+        for c in Client.objects.filter(integration=self.integration).values("id", "email", "phone", "is_internal", "name", "company_name", "jobber_web_uri", "division"):
             clients[c["id"]] = c
             people.join([f"c{c['id']}", norm_email(c["email"]) and f"e{norm_email(c['email'])}", norm_phone(c["phone"]) and f"p{norm_phone(c['phone'])}"])
 
@@ -127,7 +132,8 @@ class SalesMetrics:
         # and are resolved to their person afterwards.
         touches = []  # (date, identifier, Lead-ish dict)
         for s in PricingSubmission.objects.filter(is_deleted=False).exclude(status="draft").values(
-            "external_id", "source_created_at", "customer_email", "customer_phone", "heard_about_us", "status", "customer_first_name", "customer_last_name", "customer_company", "quote_url"
+            "external_id", "source_created_at", "customer_email", "customer_phone", "heard_about_us", "status", "customer_first_name", "customer_last_name", "customer_company", "quote_url",
+            "service_names",
         ):
             email, phone = norm_email(s["customer_email"]), norm_phone(s["customer_phone"])
             day = _local(s["source_created_at"])
@@ -136,7 +142,8 @@ class SalesMetrics:
             ident = people.join([email and f"e{email}", phone and f"p{phone}"])
             name = " ".join(p for p in (s["customer_first_name"], s["customer_last_name"]) if p).strip() or s["customer_company"] or email
             touches.append((day, ident, {"source": "calculator", "channel": SOURCE_LABELS.get(s["heard_about_us"] or "", s["heard_about_us"].replace("-", " ").capitalize()),
-                                         "name": name, "accepted": s["status"] in CALC_ACCEPTED, "link": s["quote_url"] or ""}))
+                                         "name": name, "accepted": s["status"] in CALC_ACCEPTED, "link": s["quote_url"] or "",
+                                         "division": calculator_division(s["service_names"])}))
         for r in JobberRequest.objects.filter(integration=self.integration).values("id", "source_created_at", "client_id", "source", "request_status", "title", "jobber_web_uri"):
             day = _local(r["source_created_at"])
             if not day:
@@ -144,7 +151,8 @@ class SalesMetrics:
             ident = f"c{r['client_id']}" if r["client_id"] else f"r{r['id']}"
             client = clients.get(r["client_id"]) or {}
             touches.append((day, ident, {"source": "jobber_request", "channel": r["source"] or "Jobber request", "name": client.get("name") or client.get("company_name") or r["title"] or "—",
-                                         "converted": r["request_status"] in REQUEST_CONVERTED, "link": r["jobber_web_uri"] or client.get("jobber_web_uri") or ""}))
+                                         "converted": r["request_status"] in REQUEST_CONVERTED, "link": r["jobber_web_uri"] or client.get("jobber_web_uri") or "",
+                                         "division": client.get("division") or text_division(r["title"])}))
         touches = [(day, people.find(ident), info) for day, ident, info in touches]
 
         client_ids_of = defaultdict(set)
@@ -168,7 +176,7 @@ class SalesMetrics:
                 continue
             lead = current.get(person)
             if lead is None or day > last_touch[person] + timedelta(days=LEAD_GAP_DAYS):
-                lead = Lead(date=day, source=info["source"], channel=info["channel"], name=info["name"], client_ids=client_ids_of.get(person, set()), link=info["link"])
+                lead = Lead(date=day, source=info["source"], channel=info["channel"], name=info["name"], client_ids=client_ids_of.get(person, set()), link=info["link"], division=info["division"])
                 current[person] = lead
                 episodes.append(lead)
                 episode_people.append(person)
@@ -210,17 +218,21 @@ class SalesMetrics:
         return episodes
 
     def period_leads(self, period) -> list[Lead]:
-        return [lead for lead in self.leads() if period.start <= lead.date <= period.end]
+        return [lead for lead in self.leads() if period.start <= lead.date <= period.end and (not self.division or lead.division == self.division)]
 
     def prospects(self, period) -> list[Lead]:
         return [lead for lead in self.period_leads(period) if not lead.existing_client]
 
     def _leads_ok(self, period):
+        return self._has("leads", period)
+
+    def _raw_counts_ok(self, period):
+        # Calculator estimates and Jobber quotes sent count rows, not leads: not split by division.
         return self._has("leads", period) and not self.division
 
     def _calculator_estimates(self, period):
         """Every finished calculator quote, not people: the same test-quote filter as leads."""
-        if not self._leads_ok(period):
+        if not self._raw_counts_ok(period):
             return None
         rows = PricingSubmission.objects.filter(
             is_deleted=False, source_created_at__gte=period.start_dt, source_created_at__lt=period.end_dt
@@ -235,7 +247,7 @@ class SalesMetrics:
     def _jobber_quotes(self, period):
         from insights.metrics import jobber_sync_note
 
-        if not self._leads_ok(period) or jobber_sync_note("quotes"):
+        if not self._raw_counts_ok(period) or jobber_sync_note("quotes"):
             return None
         sent = Q(sent_at__gte=period.start_dt, sent_at__lt=period.end_dt)
         undated = Q(sent_at__isnull=True, source_created_at__gte=period.start_dt, source_created_at__lt=period.end_dt)
@@ -274,16 +286,18 @@ class SalesMetrics:
         """Approved bookings in the period that didn't become a recurring job (see insights.bookings)."""
         from insights.bookings import approved_bookings
 
-        key = ("won_bookings", period.start, period.end)
+        key = ("won_bookings", period.start, period.end, self.division)
         if key not in self._cache:
-            self._cache[key] = [b for b in approved_bookings(self.integration, period.start_dt, period.end_dt) if not b.recurring]
+            self._cache[key] = [
+                b for b in approved_bookings(self.integration, period.start_dt, period.end_dt)
+                if not b.recurring and (not self.division or b.division == self.division)
+            ]
         return self._cache[key]
 
     def _bookings_ok(self, period):
         from insights.metrics import jobber_sync_note
 
-        # Like leads: quotes can't be split by division reliably, so not shown for one division.
-        return self._has("quotes", period) and not self.division and not jobber_sync_note("quotes")
+        return self._has("quotes", period) and not jobber_sync_note("quotes")
 
     def _bookings_won(self, period):
         return len(self.won_bookings(period)) if self._bookings_ok(period) else None
