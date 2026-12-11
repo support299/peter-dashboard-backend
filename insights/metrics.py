@@ -644,6 +644,7 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
             payload["note"] = HOURS_DIVISION_NOTE
         if self.division and current is not None and meta["source"] in COMPANY_WIDE_NOTES:
             payload["note"] = COMPANY_WIDE_NOTES[meta["source"]]
+            payload["company_wide"] = True  # the Manager overview's lists say "all divisions" next to it
         if current is not None:
             from insights.alerts import triggered
 

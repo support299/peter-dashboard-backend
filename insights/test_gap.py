@@ -93,7 +93,10 @@ class GapTests(MasterDashboardDataMixin, TestCase):
         # Not split by division: with one picked, the whole company's, with a note (Peter, Dec 11 2026).
         residential = Metrics(self.integration, "residential")
         self.assertEqual(residential.value("late_arrivals", self.september), 1)
-        self.assertIn("whole company", residential.card("late_arrivals", self.september, {})["note"])
+        card = residential.card("late_arrivals", self.september, {})
+        self.assertIn("whole company", card["note"])
+        self.assertTrue(card["company_wide"])
+        self.assertNotIn("company_wide", Metrics(self.integration).card("late_arrivals", self.september, {}))
 
     # ——— team leaders ———
     def test_visit_leader_is_the_one_team_leader_assigned(self):
