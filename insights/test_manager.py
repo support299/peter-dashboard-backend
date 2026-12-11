@@ -477,8 +477,8 @@ class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):
             self.assertEqual(post("", {"visit_id": zoe_first.id, "reason": "  Said no on the phone  "}).status_code, 200)
             self.assertEqual(listed(), ["Yan"])
             self.assertEqual(self.client.get("/api/insights/manager/").json()["attention"]["needs_recurring_quote"], 1)
-            self.assertEqual(post("", {"visit_id": zoe_first.id}).status_code, 400)  # no longer on the list
-            self.assertEqual(post("", {"visit_id": "x"}).status_code, 400)
+            self.assertEqual(post("", {"visit_id": zoe_first.id, "reason": "Again"}).status_code, 400)  # no longer on the list
+            self.assertEqual(post("", {"visit_id": "x", "reason": "x"}).status_code, 400)
             self.assertEqual(self.client.post(base, data="[1]", content_type="application/json").status_code, 400)  # not a server error
             # The same first clean over a second visit (same job) stays ignored; a new first or deep clean brings her back.
             clean(zoe, "zoe-2", 2, zoe_job)
@@ -486,7 +486,9 @@ class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):
             clean(zoe, "zoe-deep", 1.5, Job.objects.create(integration=self.integration, external_id="j-zoe-2", client=zoe, is_one_off=True), title="Deep Cleaning")
             self.assertEqual(listed(), ["Zoe", "Yan"])
             # Undo puts the client back at once; the log keeps who did what.
-            self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 200)
+            self.assertEqual(post("", {"visit_id": yan_first.id, "reason": "   "}).status_code, 400)  # a reason is required
+            self.assertEqual(post("", {"visit_id": yan_first.id}).status_code, 400)
+            self.assertEqual(post("", {"visit_id": yan_first.id, "reason": "Not interested"}).status_code, 200)
             self.assertEqual(listed(), ["Zoe"])
             yan_ignore = RecurringQuoteIgnore.objects.get(client=yan)
             self.assertEqual(post(f"{yan_ignore.id}/undo/").status_code, 200)
@@ -542,15 +544,17 @@ class ManagerOnlyAccessTests(MasterDashboardDataMixin, TestCase):
             self.assertEqual((before["visits_to_rebook"], before["first_visits_to_confirm"], before["overdue_complaints"]), (2, 1, 1))
 
             self.assertEqual(post("", {"list": "visits_to_rebook", "key": "v-nodate", "reason": "Client moved"}).status_code, 200)
-            self.assertEqual(post("", {"list": "first_visits_to_confirm", "key": f"quote-{quote.id}"}).status_code, 200)
+            self.assertEqual(post("", {"list": "first_visits_to_confirm", "key": f"quote-{quote.id}"}).status_code, 400)  # a reason is required
+            self.assertEqual(post("", {"list": "first_visits_to_confirm", "key": f"quote-{quote.id}", "reason": " "}).status_code, 400)
+            self.assertEqual(post("", {"list": "first_visits_to_confirm", "key": f"quote-{quote.id}", "reason": "Confirmed by text"}).status_code, 200)
             self.assertEqual(post("", {"list": "complaints_overdue", "key": "c-late", "reason": "Handled by phone"}).status_code, 200)
             self.assertEqual((keys("visits_to_rebook"), keys("first_visits_to_confirm"), keys("complaints_overdue")), (["v-sick"], [], []))
             after = self.client.get("/api/insights/manager/").json()["attention"]
             self.assertEqual((after["visits_to_rebook"], after["first_visits_to_confirm"], after["overdue_complaints"]), (1, 0, 0))
             # Not on the list (any more), or not a list: a message, never a server error.
-            self.assertEqual(post("", {"list": "complaints_overdue", "key": "c-late"}).status_code, 400)
-            self.assertEqual(post("", {"list": "visits_to_rebook", "key": "nope"}).status_code, 400)
-            self.assertEqual(post("", {"list": "visits_to_rebook"}).status_code, 400)
+            self.assertEqual(post("", {"list": "complaints_overdue", "key": "c-late", "reason": "Again"}).status_code, 400)
+            self.assertEqual(post("", {"list": "visits_to_rebook", "key": "nope", "reason": "x"}).status_code, 400)
+            self.assertEqual(post("", {"list": "visits_to_rebook", "reason": "x"}).status_code, 400)
             self.assertEqual(post("", {"list": "expenses_cogs", "key": "x"}).status_code, 403)  # not her list
             self.assertEqual(self.client.post(base, data="[1]", content_type="application/json").status_code, 403)
             # One log per list; Undo puts the item back.

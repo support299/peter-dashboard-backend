@@ -180,10 +180,19 @@ def _who(user) -> str:
     return ((user.get_full_name() or user.email or user.username) if user else "")[:255]
 
 
+def _required_reason(reason) -> str:
+    """Peter's rule: every Ignore needs a reason, so the log always says why."""
+    text = str(reason or "").strip()[:IGNORE_REASON_MAX]
+    if not text:
+        raise ValueError("Please write a reason before ignoring.")
+    return text
+
+
 def ignore_recurring_quote(metrics, visit_id, reason, user):
     """Take a client off "Needs recurring quote" (logged). Raises ValueError with a message for the person."""
     from insights.models import RecurringQuoteIgnore
 
+    reason = _required_reason(reason)
     try:
         visit_id = int(visit_id)
     except (TypeError, ValueError):
@@ -201,7 +210,7 @@ def ignore_recurring_quote(metrics, visit_id, reason, user):
         covers_until=visit.start_at,
         client_name=_client_name(visit.client)[:255],
         visit_title=(visit.title or (visit.job.title if visit.job_id else "") or "")[:500],
-        reason=str(reason or "").strip()[:IGNORE_REASON_MAX],
+        reason=reason,
         ignored_by=user,
         ignored_by_name=_who(user),
     )
@@ -247,6 +256,7 @@ def ignore_item(metrics, which, key, reason, user):
 
     if which not in dict(AttentionIgnore.LIST_CHOICES):
         raise ValueError("Unknown list.")
+    reason = _required_reason(reason)
     key = str(key or "").strip()
     found = _listed_item(metrics, which, key) if key else None
     if found is None:
@@ -259,7 +269,7 @@ def ignore_item(metrics, which, key, reason, user):
         client_name=(client or "")[:255],
         title=(title or "")[:500],
         item_date=day,
-        reason=str(reason or "").strip()[:IGNORE_REASON_MAX],
+        reason=reason,
         ignored_by=user,
         ignored_by_name=_who(user),
     )
