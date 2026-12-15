@@ -60,6 +60,8 @@ HOW = {
     "mrr_contraction": "MRR lost from existing clients who now pay less (price decrease or fewer visits) but stayed.",
     "mrr_churned": "MRR lost from recurring clients who stopped completely, counted in the month their recurring job was closed in Jobber. On a day or week: recurring jobs cancelled that day or week, for clients with no other recurring job still running.",
     "new_recurring_clients": "Clients who started their first recurring service in the period (the clients behind New MRR). Clients coming back count as reactivated, not new.",
+    "lost_recurring_clients": "Clients who stopped all their recurring service in the period (the clients behind Lost MRR), counted when their recurring job was closed in Jobber. Clients who only paused aren't counted.",
+    "mrr_new_minus_lost": "New MRR − Lost MRR. Price changes on existing clients (expansion, contraction), clients coming back and pauses aren't included: the MRR page shows the full breakdown.",
     "new_one_off_jobs": "One-off jobs created in Jobber in the period (booked), whatever date they're scheduled for. Clean on the Go's own jobs are left out.",
     "new_one_off_revenue": "Value of those jobs before tax: the invoiced amount after discounts, or, while it isn't invoiced yet, the job's line items in Jobber (its price before tax).",
     "avg_one_off_price": "New one-off jobs revenue ÷ the number of those jobs, leaving out jobs with no price.",

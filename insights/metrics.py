@@ -117,6 +117,7 @@ KPIS = {
     "recurring_retention": kpi("Recurring client retention %", kind="percent", drill="lost_recurring_clients"),
     "new_recurring_jobs": kpi("New recurring jobs", kind="count", drill="new_recurring_jobs"),
     "new_recurring_clients": kpi("New recurring clients", kind="count", drill="mrr_new"),
+    "lost_recurring_clients": kpi("Lost recurring clients", kind="count", better="down", drill="lost_recurring_clients"),
     "cancelled_recurring_clients": kpi("Cancelled jobs", kind="count", better="down", drill="cancelled_recurring_clients"),
     "new_one_off_jobs": kpi("New one-off jobs", kind="count", drill="new_one_off_jobs"),
     "new_one_off_revenue": kpi("New one-off jobs revenue", drill="new_one_off_jobs"),
@@ -134,6 +135,8 @@ KPIS = {
     "mrr_paused_net": kpi("Paused / resumed MRR", drill="mrr_paused"),
     "mrr_untracked": kpi("Other changes (before tracking)", drill="mrr_untracked"),
     "mrr_net_new": kpi("Net MRR"),
+    # Peter, Dec 15 2026: the Manager overview's "Net MRR change" is simply new MRR − lost MRR.
+    "mrr_new_minus_lost": kpi("Net MRR change"),
     "mrr_paused": kpi("Paused MRR", better="down", drill="paused_clients", point_in_time=True),
     # Cancellations
     "cancelled_visits": kpi("Cancelled visits", kind="count", better="down", drill="cancelled_visits", source="cancellations"),
@@ -988,6 +991,10 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
             return None if None in parts else parts[0] + parts[1] - parts[2]
         return self._mrr_value(period, "net_new")
 
+    def _mrr_new_minus_lost(self, period):
+        new, lost = self.value("mrr_new", period), self.value("mrr_churned", period)
+        return None if new is None or lost is None else new - lost
+
     def _mrr_paused(self, period):
         return self._mrr_value(period, "paused_ending")
 
@@ -1043,6 +1050,13 @@ class Metrics(FinanceMetrics, SalesMetrics, HubMetrics):
         if not result.available:
             return None
         return len({row["client_id"] or row["client"] for row in result.rows if row["type"] == "new"})
+
+    def _lost_recurring_clients(self, period):
+        """Clients who stopped all recurring service (the clients behind Lost MRR)."""
+        result = self.mrr(period)
+        if not result.available:
+            return None
+        return len({row["client_id"] or row["client"] for row in result.rows if row["type"] == "churned"})
 
     def cancelled_clients(self, period: Period) -> list:
         key = ("cancelled_clients", period.start, period.end)

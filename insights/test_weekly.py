@@ -87,6 +87,9 @@ class WeeklyMetricsTests(MasterDashboardDataMixin, TestCase):
         self.assertEqual(self.metrics.value("mrr_churned", week), D("250"))
         self.assertEqual(self.metrics.value("new_recurring_clients", week), 1)
         self.assertEqual(self.metrics.value("mrr_net_new", week), D("550"))  # 500 new + 300 back − 250 lost
+        # Manager overview (Peter, Dec 15 2026): Net MRR change = new − lost only; lost clients are the ones behind Lost MRR.
+        self.assertEqual(self.metrics.value("mrr_new_minus_lost", week), D("250"))
+        self.assertEqual(self.metrics.value("lost_recurring_clients", week), 1)
         for key in ("mrr_expansion", "mrr_contraction", "recurring_retention"):
             self.assertIsNone(self.metrics.value(key, week), key)
         card = self.metrics.card("mrr_expansion", week, {})

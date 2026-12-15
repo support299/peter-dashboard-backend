@@ -38,9 +38,11 @@ FORECAST_DAYS = 28  # the staffing view always looks four weeks ahead
 
 # Card groups follow Peter's mockup: six headline numbers, then Sales / Recurring revenue / Scheduling / Client experience.
 # Jobs created / new revenue added = one-off jobs created in Jobber and their value (Peter, Nov 24 2026),
-# shown as headline cards like the others.
+# shown as headline cards like the others. Lost recurring clients next to new ones, and Net MRR change = new − lost
+# MRR (Peter, Dec 15 2026).
 HEADLINE = [
-    "leads", "bookings_won", "new_recurring_clients", "mrr_net_new", "visits_completed", "visits_planned", "invoiced_revenue",
+    "leads", "bookings_won", "new_recurring_clients", "lost_recurring_clients", "mrr_new_minus_lost", "visits_completed",
+    "visits_planned", "invoiced_revenue",
     "new_one_off_jobs", "new_one_off_revenue",
 ]
 SALES = ["avg_booking_price", "open_leads"]
