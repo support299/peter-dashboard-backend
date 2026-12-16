@@ -19,8 +19,10 @@ class Command(BaseCommand):
             {
                 "name": "Daily Admin Internal sync",
                 "task": "analytics.tasks.sync_admin_internal",
-                # After the Hub's ~08:30 UTC push of Jobber timesheet hours.
-                "hour": "9",
+                # 09:00 UTC: after the Hub's ~08:30 UTC push of Jobber timesheet hours.
+                # 18:00 UTC (1pm Montreal): a second refresh so time off, absences and complaints catch up
+                # during the day (Peter, Dec 16 2026: at least twice a day).
+                "hour": "9,18",
                 "minute": "0",
             },
             {
