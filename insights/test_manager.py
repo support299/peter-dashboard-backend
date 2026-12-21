@@ -816,7 +816,7 @@ class RevenueByDayTests(TestCase):
         self.assertEqual(result["weeks"][3]["total"], D(2600))
         self.assertEqual(result["days_under"], 2 + 5 + 5 + 4)  # from today on: Thu, Fri, then every weekday but Nov 2
 
-        # With a division picked: that division's amounts, nothing red (the limit is company-wide).
+        # With a division picked: that division's amounts, nothing red while it has no minimums of its own.
         self.visit(wed, D(700), division="commercial")
         commercial = daily_revenue(Metrics(self.integration, division="commercial"))
         cdays = {d["date"]: d for w in commercial["weeks"] for d in w["days"]}
@@ -857,3 +857,68 @@ class RevenueByDayTests(TestCase):
         self.assertEqual(response.json()["limit"], 3000)
         self.assertEqual(revenue_limit(), D(3000))
         self.assertEqual(self.client.get(url).json()["limit"], 3000)
+
+    def test_minimums_per_division_and_visits(self):
+        """Peter, Dec 21 2026: a revenue and a visit minimum for each division, blank = off."""
+        from insights.daily_revenue import daily_revenue, minimums, set_minimums
+
+        mon, wed = date(2026, 10, 12), date(2026, 10, 14)
+        for _ in range(3):
+            self.visit(wed, D(400))  # residential: 3 visits, $1,200
+        self.visit(wed, D(2000), division="commercial")
+        self.visit(mon, D(500), is_complete=True)
+        self.visit(mon, D(500))  # past, not completed: still one of the day's visits
+
+        # Nothing set for a division: never red there.
+        res = daily_revenue(Metrics(self.integration, division="residential"))
+        self.assertEqual((res["limit"], res["visit_min"], res["scope"], res["days_under"]), (None, None, "residential", 0))
+
+        set_minimums("residential", "", "4")  # visits only
+        res = daily_revenue(Metrics(self.integration, division="residential"))
+        days = {d["date"]: d for w in res["weeks"] for d in w["days"]}
+        self.assertEqual((days[wed]["under_visits"], days[wed]["under_revenue"], days[wed]["visits_short_by"], days[wed]["short_by"]), (True, False, 1, None))
+        self.assertEqual((days[mon]["visits"], days[mon]["under_visits"]), (2, True))
+        self.assertFalse(days[date(2026, 10, 17)]["under_limit"])  # Saturday: never checked
+        self.assertIsNone(res["weeks"][0]["goal"])  # no revenue minimum, no weekly goal
+
+        set_minimums("residential", "1000", "3")
+        days = {d["date"]: d for w in daily_revenue(Metrics(self.integration, division="residential"))["weeks"] for d in w["days"]}
+        self.assertFalse(days[wed]["under_limit"])  # 3 visits and $1,200: meets both
+        set_minimums("residential", "1500", "3")
+        days = {d["date"]: d for w in daily_revenue(Metrics(self.integration, division="residential"))["weeks"] for d in w["days"]}
+        self.assertEqual((days[wed]["under_limit"], days[wed]["short_by"], days[wed]["visits_short_by"]), (True, D(300), None))
+
+        # Commercial is separate; All divisions keeps $2,500 and can get a visit minimum too.
+        set_minimums("commercial", "2500", "")
+        com = {d["date"]: d for w in daily_revenue(Metrics(self.integration, division="commercial"))["weeks"] for d in w["days"]}
+        self.assertEqual((com[wed]["amount"], com[wed]["short_by"]), (D(2000), D(500)))
+        self.assertEqual(minimums("all"), {"revenue": D(2500), "visits": None})
+        set_minimums("all", "", "")  # both off: nothing red with All divisions
+        everything = daily_revenue(Metrics(self.integration))
+        self.assertEqual((everything["limit"], everything["days_under"], everything["weeks"][0]["goal"]), (None, 0, None))
+        self.assertEqual(minimums("residential"), {"revenue": D(1500), "visits": 3})
+
+        for scope, revenue, visits in (("nope", "1", ""), ("residential", "abc", ""), ("residential", "", "1.5"), ("residential", "", "-1"), ("residential", "-5", "")):
+            with self.assertRaises(ValueError):
+                set_minimums(scope, revenue, visits)
+
+    def test_minimums_endpoint(self):
+        from insights.daily_revenue import minimums
+
+        url = "/api/insights/manager/revenue-limit/"
+        body = {"scope": "residential", "revenue": "", "visits": "12"}
+        cassidy = get_user_model().objects.create_user("cassidy2", "c2@x.ca", "pw")
+        self.client.force_login(cassidy)
+        self.assertEqual(self.client.put(url, body, content_type="application/json").status_code, 403)
+        peter = get_user_model().objects.create_user("peter2", "p2@x.ca", "pw", is_staff=True)
+        self.client.force_login(peter)
+        response = self.client.put(url, body, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["minimums"]["residential"], {"revenue": None, "visits": 12})
+        self.assertEqual(response.json()["limit"], 2500)
+        self.assertEqual(self.client.put(url, {"scope": "residential", "visits": "lots"}, content_type="application/json").status_code, 400)
+        for odd in ("5", "[1]", "not json"):  # never a server error
+            self.assertEqual(self.client.put(url, odd, content_type="application/json").status_code, 400, odd)
+        self.assertEqual(minimums("residential")["visits"], 12)
+        page = self.client.get("/api/insights/manager/?division=residential").json()["revenue_days"]
+        self.assertEqual((page["scope"], page["visit_min"], page["limit"]), ("residential", 12, None))

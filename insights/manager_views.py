@@ -28,7 +28,7 @@ from insights.attention import (
     undo_recurring_quote_ignore,
     visits_to_rebook,
 )
-from insights.daily_revenue import daily_revenue, revenue_limit, set_revenue_limit
+from insights.daily_revenue import all_minimums, daily_revenue, revenue_limit, set_minimums, set_revenue_limit
 from insights.capacity import capacity_days, forecast, week_totals
 from insights.targets import month_forecast
 from insights.views import _body, _cards, _context, _no_integration, _period_payload, error, respond
@@ -278,10 +278,20 @@ def attention_undo(request, pk):
 @csrf_exempt
 @require_http_methods(["GET", "PUT"])
 def revenue_limit_view(request):
-    """The daily revenue limit (Peter, Dec 2 2026): weekdays under it show red. Owner and admins only."""
+    """
+    Daily minimums for Revenue by day, owner and admins only. Weekdays under one show red.
+    Dec 2 2026: one revenue limit ({"amount"}). Dec 21 2026 (Peter): a revenue and a visit minimum for all divisions
+    and for each division ({"scope", "revenue", "visits"}; blank = no minimum).
+    """
     if request.method == "PUT":
+        body = _body(request)
+        if not isinstance(body, dict):  # e.g. a bare number or list: treated as an empty form
+            body = {}
         try:
-            set_revenue_limit(_body(request).get("amount"), request.user)
+            if "scope" in body:
+                set_minimums(body.get("scope"), body.get("revenue"), body.get("visits"), request.user)
+            else:
+                set_revenue_limit(body.get("amount"), request.user)
         except ValueError as exc:
             return error(str(exc))
-    return respond({"limit": revenue_limit()})
+    return respond({"limit": revenue_limit(), "minimums": all_minimums()})

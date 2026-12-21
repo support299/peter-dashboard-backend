@@ -325,7 +325,7 @@ def _revenue_day(metrics, period, category="", **_):
     """One day of Revenue by day: its visits and their value. Past days count completed visits only."""
     from datetime import date as _date
 
-    from insights.daily_revenue import revenue_limit
+    from insights.daily_revenue import minimums, scope_of
 
     try:
         day = _date.fromisoformat(category)
@@ -358,8 +358,10 @@ def _revenue_day(metrics, period, category="", **_):
         note = "Day already over: only completed visits count. Visits not marked completed in Jobber are listed but not added."
     else:
         note = "Every visit not cancelled counts. A visit with no price in Jobber counts as $0: add its price in Jobber."
-    if day.weekday() < 5 and not metrics.division:
-        note += f" Limit: ${revenue_limit():,.0f} per weekday."
+    mins = minimums(scope_of(metrics.division))
+    if day.weekday() < 5 and (mins["revenue"] is not None or mins["visits"] is not None):
+        parts = ([f"${mins['revenue']:,.0f}"] if mins["revenue"] is not None else []) + ([f"{mins['visits']} visits"] if mins["visits"] is not None else [])
+        note += f" Minimum: {' and '.join(parts)} per weekday."
     return _result(f"{day:%A, %B} {day.day}", REVENUE_DAY_COLUMNS, rows, note=note, kicker="Revenue by day")
 
 
