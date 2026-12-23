@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "analytics",
     "insights",
     "financials",
+    "taskboard",
 ]
 
 MIDDLEWARE = [

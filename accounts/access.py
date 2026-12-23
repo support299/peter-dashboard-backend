@@ -49,7 +49,8 @@ PAGE_API = {
 
 # Needed by every signed-in user: who am I, change password, sign out, and the "Updated 2h ago" line.
 # (The user management API under /api/accounts/users/ checks for an admin itself.)
-ALWAYS_ALLOWED = ("/api/accounts/", "/api/jobber/status/")
+# Tasks (Peter, Dec 2026): anyone with an Insights login can be given tasks; taskboard checks what each may do.
+ALWAYS_ALLOWED = ("/api/accounts/", "/api/jobber/status/", "/api/tasks/")
 
 # Never for limited users, even with the section: refreshing data from the source, connecting accounts.
 FULL_ACCESS_ONLY = (
