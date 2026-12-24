@@ -136,12 +136,17 @@ class FiltersTest(Base):
 
 
 class RecurringTest(Base):
+    def setUp(self):
+        super().setUp()
+        # Daily = Monday to Friday, so the tests start on a Monday (today or the next one), whatever day they run.
+        self.monday = self.today + timedelta(days=(7 - self.today.weekday()) % 7)
+
     def test_one_task_per_day_never_twice(self):
-        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.today), due_time="09:00"))
-        self.assertEqual(made["task"].due_date, self.today)
-        self.assertEqual(services.ensure_recurring(self.today), 0)  # today's already made
-        self.assertEqual(services.ensure_recurring(self.today + timedelta(days=1)), 1)
-        self.assertEqual(services.ensure_recurring(self.today + timedelta(days=1)), 0)
+        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.monday), due_time="09:00"))
+        self.assertEqual(made["task"].due_date, self.monday)
+        self.assertEqual(services.ensure_recurring(self.monday), 0)  # Monday's already made
+        self.assertEqual(services.ensure_recurring(self.monday + timedelta(days=1)), 1)
+        self.assertEqual(services.ensure_recurring(self.monday + timedelta(days=1)), 0)
         ids = list(Task.objects.filter(series=made["series"]).values_list("pk", flat=True))
         self.assertEqual(len(set(ids)), 2)
 
@@ -165,26 +170,35 @@ class RecurringTest(Base):
         self.assertEqual(services.ensure_recurring(start + timedelta(days=7)), 0)
 
     def test_days_nobody_opened_are_made_later(self):
-        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.today)))
-        later = self.today + timedelta(days=3)
+        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.monday)))
+        later = self.monday + timedelta(days=3)
         self.assertEqual(services.ensure_recurring(later), 3)  # the 3 days in between, not only `later`
         days = sorted(Task.objects.filter(series=made["series"]).values_list("due_date", flat=True))
-        self.assertEqual(days, [self.today + timedelta(days=i) for i in range(4)])
+        self.assertEqual(days, [self.monday + timedelta(days=i) for i in range(4)])
         self.assertEqual(services.ensure_recurring(later), 0)
 
+    def test_daily_is_weekdays_only(self):
+        daily = TaskSeries(frequency="daily", start_date=date(2026, 12, 21))  # a Monday
+        self.assertEqual([services.falls_on(daily, date(2026, 12, 21) + timedelta(days=i)) for i in range(7)], [True] * 5 + [False] * 2)
+        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.monday + timedelta(days=5))))  # a Saturday
+        self.assertEqual(made["task"].due_date, self.monday + timedelta(days=7))  # starts on the Monday after
+        self.assertEqual(services.ensure_recurring(self.monday + timedelta(days=13)), 4)  # Tue-Fri, no weekend copies
+        self.assertTrue(all(d.weekday() < 5 for d in Task.objects.filter(series=made["series"]).values_list("due_date", flat=True)))
+
     def test_moving_a_copy_to_another_day(self):
-        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.today)))
-        tomorrow = self.today + timedelta(days=1)
-        services.ensure_recurring(tomorrow)  # tomorrow's copy exists
-        services.update_task(self.peter, made["task"].pk, {"due_date": str(tomorrow)})  # postpone today's: no clash
-        self.assertEqual(services.ensure_recurring(self.today), 0)  # today's isn't made again
+        made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.monday)))
+        tomorrow = self.monday + timedelta(days=1)
+        services.ensure_recurring(tomorrow)  # Tuesday's copy exists
+        services.update_task(self.peter, made["task"].pk, {"due_date": str(tomorrow)})  # postpone Monday's: no clash
+        self.assertEqual(services.ensure_recurring(self.monday), 0)  # Monday's isn't made again
         self.assertEqual(Task.objects.filter(series=made["series"], due_date=tomorrow).count(), 2)
-        services.update_task(self.peter, made["task"].pk, {"due_date": str(self.today + timedelta(days=5))})
-        self.assertEqual(services.ensure_recurring(self.today + timedelta(days=3)), 2)  # days in between still made
+        services.update_task(self.peter, made["task"].pk, {"due_date": str(self.monday + timedelta(days=5))})
+        self.assertEqual(services.ensure_recurring(self.monday + timedelta(days=3)), 2)  # days in between still made
 
     def test_catch_up_never_before_creation(self):
         made = services.create_task(self.peter, self.form(repeat="daily", due_date=str(self.today - timedelta(days=10))))
-        self.assertEqual(made["task"].due_date, self.today)  # a past start date doesn't make 10 overdue copies
+        first_weekday = self.today if self.today.weekday() < 5 else self.monday
+        self.assertEqual(made["task"].due_date, first_weekday)  # a past start date doesn't make 10 overdue copies
         self.assertEqual(services.ensure_recurring(self.today), 0)
         old = TaskSeries.objects.create(title="Old", department=self.office, frequency="weekly", start_date=self.today - timedelta(days=200))
         TaskSeries.objects.filter(pk=old.pk).update(created_at=at(self.today - timedelta(days=200)))
@@ -284,6 +298,28 @@ class StatusTest(Base):
         for bad in ({"title": ""}, {"department": 9999}, {"assignee": ""}, {"priority": "huge"}, {"due_date": "soon"}, {"due_time": "25:99", "due_date": "2026-12-23"}, {"due_time": "14:00", "due_date": ""}, {"repeat": "hourly"}, {"title": "x" * 201}):
             with self.assertRaises(ValueError, msg=bad):
                 services.create_task(self.peter, self.form(**bad))
+
+
+class OfficeTvLoginTest(Base):
+    def test_tv_login(self):
+        tv = User.objects.create_user("tv", "tv@x.ca", "pw", first_name="Office", last_name="TV")
+        UserAccess.objects.create(user=tv, pages=["tasks:tv"])
+        self.assertNotIn(tv.pk, [p["id"] for p in services.board(self.peter)["options"]["people"]])  # can't be given tasks
+        self.assertNotIn(tv.pk, [p["id"] for p in services.settings_payload()["people"]])
+        everyone = [p["id"] for p in services.board(self.peter)["options"]["people"]]
+        self.assertTrue({self.peter.pk, self.cassidy.pk, self.rep.pk} <= set(everyone))  # with or without page limits
+        with self.assertRaises(ValueError):
+            services.create_task(self.peter, self.form(assignee=tv.pk))  # not even by sending it directly
+        self.client.force_login(tv)
+        self.assertEqual(self.client.get("/api/tasks/tv/").status_code, 200)
+        self.assertEqual(self.client.get("/api/insights/manager/").status_code, 403)  # nothing else
+        self.assertEqual(self.client.get("/api/jobber/status/").status_code, 200)
+        self.assertEqual(self.client.post("/api/tasks/tasks/", self.form(), content_type="application/json").status_code, 403)
+        task = self.task("Call client", instructions="code 1234")
+        for path in ("/api/tasks/board/", f"/api/tasks/tasks/{task.pk}/", "/api/tasks/settings/"):
+            self.assertEqual(self.client.get(path).status_code, 403, path)  # only the TV feed, no instructions or history
+        self.assertEqual(self.client.post(f"/api/tasks/tasks/{task.pk}/action/", {"action": "complete"}, content_type="application/json").status_code, 403)
+        self.assertNotIn("instructions", self.client.get("/api/tasks/tv/").json()["tasks"][0])
 
 
 class VisibilityTest(Base):

@@ -10,7 +10,7 @@ Reopening clears that, so a task is never counted twice. Cancelled and pending-a
 completed. Outstanding = open tasks due by the end of the day/week, overdue or with no date. Percentage =
 completed / target x 100, remaining = max(target - completed, 0), no target = N/A.
 
-Recurring: each day a repeating task falls on gets its own task (its own id). Days are made when the board is
+Recurring: daily = Monday to Friday, weekly = same weekday, monthly = same date. Each day it falls on gets its own task (its own id). Days are made when the board is
 opened (and at creation for the first day), never twice for the same day. Days nobody opened the board on are
 made too (up to a month back, never before the repeat was created), so a weekly or monthly task can't be
 skipped. Unfinished tasks carry forward: they stay on the list, overdue, until done.
@@ -27,6 +27,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from accounts.access import TASK_TV_PAGE
 from taskboard.models import (
     OPEN_STATUSES,
     PRIORITY_CHOICES,
@@ -53,6 +54,7 @@ from taskboard.models import (
 PRIORITIES = dict(PRIORITY_CHOICES)
 STATUSES = dict(STATUS_CHOICES)
 REPEATS = dict(REPEAT_CHOICES)
+REPEAT_LABELS = {"daily": "Every weekday (Mon–Fri)"}  # what the form shows; the stored value stays "daily"
 SCOPES = ("today", "week", "all")
 END_OF_DAY = time(23, 59, 59)
 MAX_LIST = 500
@@ -79,6 +81,14 @@ FLAGS = {
 
 def is_admin(user) -> bool:
     return bool(user and (user.is_superuser or user.is_staff))
+
+
+def is_tv_only(user) -> bool:
+    """The office TV login (Users page: only "Task TV board only"): it may read the TV feed and nothing else."""
+    if not user or user.is_staff or user.is_superuser:
+        return False
+    access = getattr(user, "page_access", None)
+    return bool(access) and access.pages == [TASK_TV_PAGE]
 
 
 def _role(user):
@@ -109,7 +119,13 @@ def person(user) -> dict | None:
 
 
 def people():
-    return get_user_model().objects.filter(is_active=True).order_by("first_name", "last_name", "email")
+    """Who tasks can be assigned to. Not a login made only for the office TV (Users page: "Task TV board only")."""
+    return (
+        get_user_model()
+        .objects.filter(is_active=True)
+        .exclude(page_access__pages=[TASK_TV_PAGE])
+        .order_by("first_name", "last_name", "email")
+    )
 
 
 def visible_tasks(user, tv: bool = False):
@@ -244,8 +260,11 @@ def department_progress(qs, scope: str, now: datetime, departments) -> list[dict
 
 
 def falls_on(series: TaskSeries, day: date) -> bool:
+    """Daily = every weekday, Monday to Friday (Peter, Dec 24 2026). Weekly = same weekday. Monthly = same date."""
     if day < series.start_date:
         return False
+    if series.frequency == "daily":
+        return day.weekday() < 5
     if series.frequency == "weekly":
         return day.weekday() == series.start_date.weekday()
     if series.frequency == "monthly":  # the 31st falls on the last day of shorter months
@@ -401,7 +420,7 @@ def board(user, *, scope="today", department=None, assignee=None, status="open",
             "people": [] if tv else [person(u) for u in people()],
             "priorities": [{"key": k, "label": v} for k, v in PRIORITY_CHOICES],
             "statuses": [{"key": k, "label": v} for k, v in STATUS_CHOICES],
-            "repeats": [{"key": k, "label": v} for k, v in REPEAT_CHOICES],
+            "repeats": [{"key": k, "label": REPEAT_LABELS.get(k, v)} for k, v in REPEAT_CHOICES],
         },
         "me": perms,
     }
@@ -461,7 +480,7 @@ def _department(value):
 
 
 def _assignee(value):
-    user = get_user_model().objects.filter(pk=_int(value), is_active=True).first()
+    user = people().filter(pk=_int(value)).first()  # active, and not the office TV login
     if not user:
         raise ValueError("Choose who the task is assigned to.")
     return user
@@ -515,7 +534,10 @@ def create_task(user, data: dict) -> dict:
     today = timezone.localdate()
     start = fields.pop("due_date") or today
     series = TaskSeries.objects.create(created_by=user, frequency=repeat, start_date=start, **fields)
-    first_day = start if start >= today else next((today + timedelta(days=i) for i in range(0, 62) if falls_on(series, today + timedelta(days=i))), None)
+    # The first day it falls on, from the start date (or today, for a start date in the past): a daily task
+    # starting on a Saturday begins on Monday.
+    begin = max(start, today)
+    first_day = next((begin + timedelta(days=i) for i in range(0, 62) if falls_on(series, begin + timedelta(days=i))), None)
     task = _make_from_series(series, first_day) if first_day else None
     if task:
         TaskEvent.objects.filter(task=task).update(user=user)

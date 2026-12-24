@@ -12,6 +12,8 @@ Pages are "master:<page>" for Master Dashboard pages, or a whole section ("jobbe
 
 from __future__ import annotations
 
+TASK_TV_PAGE = "tasks:tv"
+
 # key -> (group, label). Order = order shown on the Users page.
 PAGES = {
     "master:overview": ("Master Dashboard", "CEO view"),
@@ -27,6 +29,8 @@ PAGES = {
     "jobber": ("Other sections", "Jobber"),
     "internal": ("Other sections", "Internal App (Hub)"),
     "pricing": ("Other sections", "Pricing Calculator"),
+    # Peter, Dec 24 2026: a login for the office TV. Given only this, it opens the task TV board and nothing else.
+    TASK_TV_PAGE: ("Tasks", "Task TV board only"),
 }
 
 _INSIGHTS = "/api/insights/"
@@ -45,6 +49,7 @@ PAGE_API = {
     "jobber": ("/api/operations/", "/api/jobber/"),
     "internal": ("/api/admin-internal/",),
     "pricing": ("/api/pricing-calculator/",),
+    TASK_TV_PAGE: (),  # the task API (/api/tasks/) is open to every login, see ALWAYS_ALLOWED
 }
 
 # Needed by every signed-in user: who am I, change password, sign out, and the "Updated 2h ago" line.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import wraps
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.http import JsonResponse
@@ -19,6 +20,26 @@ def respond(payload, status=200):
 
 def error(message, status=400):
     return JsonResponse({"ok": False, "error": message}, status=status)
+
+
+def not_for_tv(view):
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if services.is_tv_only(request.user):
+            return error("This login is for the task TV board only.", status=403)
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
+def not_for_tv(view):
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if services.is_tv_only(request.user):
+            return error("This login is for the task TV board only.", status=403)
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 def _body(request) -> dict:
